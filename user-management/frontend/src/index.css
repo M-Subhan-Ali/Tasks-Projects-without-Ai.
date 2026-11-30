@@ -185,6 +185,7 @@ button:disabled {
 /* Keyboard users see where they are; mouse clicks don't show the ring. */
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
 a:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px var(--color-focus);
@@ -205,7 +206,8 @@ form label {
   font-weight: 500;
 }
 
-input {
+input,
+select {
   width: 100%;
   padding: 9px 12px;
   font: inherit;
@@ -220,7 +222,8 @@ input::placeholder {
   color: var(--color-text-muted);
 }
 
-input:focus {
+input:focus,
+select:focus {
   border-color: var(--color-primary);
 }
 
@@ -315,6 +318,29 @@ input:focus {
   margin: 0;
 }
 
+.app-nav {
+  display: flex;
+  gap: 4px;
+}
+
+.app-nav a {
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  text-decoration: none;
+  color: var(--color-text-muted);
+}
+
+.app-nav a:hover {
+  color: var(--color-text);
+}
+
+/* The link of the page you are on. */
+.app-nav a.active {
+  color: var(--color-primary);
+  background-color: var(--color-info-bg);
+}
+
 .role-badge {
   margin-left: 6px;
   padding: 2px 10px;
@@ -354,6 +380,35 @@ input:focus {
 
 .search-input {
   max-width: 360px;
+}
+
+/* Search box and department filter side by side (stacked on small screens). */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.filters .search-input {
+  flex: 1 1 240px;
+}
+
+.filter-select {
+  flex: 0 1 220px;
+}
+
+/* A text field with its button on the same line (Add Department). */
+.inline-form .inline-fields {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 0;
+  max-width: 480px;
+}
+
+.inline-form .inline-fields button {
+  margin: 0;
+  white-space: nowrap;
 }
 
 .table-wrap {

@@ -27,6 +27,43 @@ class WebhookNotFound(AppError):
         self.webhook_id = webhook_id
 
 
+class DepartmentNotFound(AppError):
+    def __init__(self, department_id: int) -> None:
+        super().__init__("Department not found")
+        self.department_id = department_id
+
+
+class UnknownDepartment(AppError):
+    """A user was given a department_id that doesn't exist (422 on that field).
+
+    Not DepartmentNotFound (404): the URL (/users/...) was found; it is a value
+    in the request body that is wrong, so it is reported like a validation error.
+    """
+
+    field = "department_id"
+
+    def __init__(self, department_id: int) -> None:
+        super().__init__(f"Department {department_id} does not exist")
+        self.department_id = department_id
+
+
+class DepartmentNameExists(AppError):
+    def __init__(self, name: str) -> None:
+        super().__init__("A department with this name already exists")
+        self.name = name
+
+
+class DepartmentHasUsers(AppError):
+    """Deleting a department that still has users would orphan them (409)."""
+
+    def __init__(self, user_count: int) -> None:
+        super().__init__(
+            f"Cannot delete this department: {user_count} user(s) are still assigned to it. "
+            "Move them to another department or remove their department first."
+        )
+        self.user_count = user_count
+
+
 class UnsafeWebhookUrl(AppError):
     """The webhook URL's host resolves to an address webhooks may not go to.
 

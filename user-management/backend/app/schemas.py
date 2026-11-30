@@ -59,6 +59,9 @@ Name = Annotated[str, Field(min_length=2, max_length=100), AfterValidator(_check
 City = Annotated[str, Field(min_length=2, max_length=100), AfterValidator(_check_city)]
 Email = Annotated[EmailStr, AfterValidator(_normalize_email)]
 Phone = Annotated[str, Field(min_length=1, max_length=20), AfterValidator(_check_phone)]
+# Whether the department exists is checked by user_service (needs the database).
+DepartmentId = Annotated[int, Field(gt=0)]
+DepartmentName = Annotated[str, Field(min_length=2, max_length=100)]
 
 
 # --- Request schemas -------------------------------------------------------
@@ -80,6 +83,8 @@ class UserCreate(BaseModel):
     phone: Phone
     city: City | None = None
     company: Company
+    # Optional: a user may have no department. An unknown id is a 422.
+    department_id: DepartmentId | None = None
 
 
 class UserUpdate(BaseModel):
@@ -92,8 +97,10 @@ class UserUpdate(BaseModel):
     phone: Phone | None = None
     city: City | None = None
     company: Company | None = None
+    department_id: DepartmentId | None = None
 
-    # city is nullable in the database, so {"city": null} is allowed and clears it.
+    # city and department_id are nullable in the database, so {"city": null} or
+    # {"department_id": null} is allowed and clears the value.
     @field_validator("name", "email", "phone", "company", mode="before")
     @classmethod
     def reject_explicit_null(cls, value: Any) -> Any:
@@ -112,6 +119,15 @@ class CompanyResponse(BaseModel):
     name: str
 
 
+class DepartmentSummary(BaseModel):
+    """The department as shown inside a user: {"id": 1, "name": "Engineering"}."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+
+
 class UserResponse(BaseModel):
     id: int
     name: str
@@ -119,6 +135,7 @@ class UserResponse(BaseModel):
     phone: str
     city: str | None
     company: CompanyResponse
+    department: DepartmentSummary | None  # null when the user has no department
 
     @classmethod
     def from_model(cls, user: User) -> "UserResponse":
@@ -130,6 +147,11 @@ class UserResponse(BaseModel):
             phone=user.phone,
             city=user.city,
             company=CompanyResponse(name=user.company_name),
+            department=(
+                DepartmentSummary.model_validate(user.department)
+                if user.department is not None
+                else None
+            ),
         )
 
 
@@ -138,6 +160,39 @@ class UserListResponse(BaseModel):
     total: int
     page: int
     limit: int
+
+
+# --- Departments -------------------------------------------------------------
+
+
+class DepartmentCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: DepartmentName
+
+
+class DepartmentUpdate(BaseModel):
+    """Body for PATCH: only the fields sent are changed."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: DepartmentName | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def reject_explicit_null(cls, value: Any) -> Any:
+        # Leaving name out means "don't change it"; null would empty a required column.
+        if value is None:
+            raise ValueError("Field cannot be null; leave it out to keep the current value")
+        return value
+
+
+class DepartmentResponse(BaseModel):
+    id: int
+    name: str
+    created_at: datetime
+    # Active (not deleted) users in this department.
+    user_count: int
 
 
 # --- Auth ------------------------------------------------------------------

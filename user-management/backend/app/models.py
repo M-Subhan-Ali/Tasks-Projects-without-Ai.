@@ -43,6 +43,27 @@ class WebhookEvent(StrEnum):
 ACTIVE_USER_EMAIL_INDEX = "uq_users_email_active"
 
 
+class Department(Base):
+    """A department. One department has many users; a user has at most one."""
+
+    __tablename__ = "departments"
+    __table_args__ = (UniqueConstraint("name", name="uq_departments_name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    # passive_deletes="all": deleting a department must NEVER touch its users.
+    # Without it, SQLAlchemy would quietly set their department_id to NULL.
+    # The service refuses (409) while active users are assigned, and the
+    # repository detaches soft-deleted users explicitly before deleting.
+    users: Mapped[list["User"]] = relationship(
+        back_populates="department", passive_deletes="all"
+    )
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
@@ -68,6 +89,17 @@ class User(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )
+    # Nullable: users created before departments existed have none.
+    department_id: Mapped[int | None] = mapped_column(
+        ForeignKey("departments.id", name="fk_users_department_id"),
+        index=True,
+        default=None,
+    )
+
+    # Loaded lazily by default (one SELECT the first time it is used). Queries
+    # that return many users must load it eagerly, or they run one extra query
+    # per user (N+1): user_repository uses joinedload(User.department).
+    department: Mapped[Department | None] = relationship(back_populates="users")
 
 
 class Account(Base):

@@ -9,17 +9,21 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.exceptions import (
     AppError,
+    DepartmentHasUsers,
+    DepartmentNameExists,
+    DepartmentNotFound,
     EmailAlreadyExists,
     InvalidCredentials,
     NotAuthenticated,
     PermissionDenied,
+    UnknownDepartment,
     UnsafeWebhookUrl,
     UserNotFound,
     WebhookNotFound,
 )
 from app.logging_config import configure_logging
 from app.middleware import REQUEST_ID_HEADER, request_logging_middleware
-from app.routers import auth, users, webhooks
+from app.routers import auth, departments, users, webhooks
 
 # The database schema is managed only by Alembic migrations:
 #   alembic upgrade head
@@ -56,6 +60,10 @@ APP_ERROR_STATUS_CODES: dict[type[AppError], int] = {
     NotAuthenticated: status.HTTP_401_UNAUTHORIZED,
     PermissionDenied: status.HTTP_403_FORBIDDEN,
     UnsafeWebhookUrl: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    DepartmentNotFound: status.HTTP_404_NOT_FOUND,
+    DepartmentNameExists: status.HTTP_409_CONFLICT,
+    DepartmentHasUsers: status.HTTP_409_CONFLICT,
+    UnknownDepartment: status.HTTP_422_UNPROCESSABLE_CONTENT,
 }
 
 
@@ -115,6 +123,7 @@ def unexpected_error_handler(request: Request, error: Exception) -> JSONResponse
 
 app.include_router(auth.router)
 app.include_router(users.router)
+app.include_router(departments.router)
 app.include_router(webhooks.router)
 
 

@@ -5,6 +5,7 @@ import Loader from "../components/Loader";
 import UserForm from "../components/UserForm";
 import UserTable from "../components/UserTable";
 import useAuth from "../hooks/useAuth";
+import useDepartments from "../hooks/useDepartments";
 import useUsers from "../hooks/useUsers";
 import { getErrorMessage } from "../services/apiClient";
 import type { StatusMessage, User, UserFormData } from "../types/user";
@@ -23,15 +24,18 @@ function UsersPage() {
         totalPages,
         searchInput,
         isSearching,
+        departmentFilter,
         loadStatus,
         errorMessage,
         retryLoad,
         changeSearch,
+        changeDepartmentFilter,
         setPage,
         addUser,
         editUser,
         removeUser,
     } = useUsers();
+    const { departments } = useDepartments();
 
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [selectedUser, setSelectedUser] = useState<User>();
@@ -140,6 +144,7 @@ function UsersPage() {
                         <UserForm
                             key={selectedUser ? selectedUser.id : "new"}
                             user={selectedUser}
+                            departments={departments}
                             existingEmails={existingEmails}
                             isSubmitting={isSubmitting}
                             onSubmit={handleSubmit}
@@ -155,6 +160,9 @@ function UsersPage() {
                         searchInput={searchInput}
                         isSearching={isSearching}
                         onSearchChange={changeSearch}
+                        departments={departments}
+                        departmentFilter={departmentFilter}
+                        onDepartmentFilterChange={changeDepartmentFilter}
                         onPageChange={setPage}
                         onEdit={handleEdit}
                         onDelete={handleDelete}
