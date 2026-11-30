@@ -8,12 +8,13 @@ import useAuth from "../hooks/useAuth";
 import useUsers from "../hooks/useUsers";
 import { getErrorMessage } from "../services/apiClient";
 import type { StatusMessage, User, UserFormData } from "../types/user";
+import { getPermissions } from "../utils/permissions";
 
 function UsersPage() {
     const { account } = useAuth();
     // Hiding buttons is only for a nicer UI: the backend still returns 403
-    // if a viewer calls POST/PUT/DELETE directly.
-    const canEdit = account?.role === "admin";
+    // if a viewer calls POST/PUT/PATCH/DELETE, or an editor calls DELETE.
+    const { canEdit, canDelete } = getPermissions(account?.role);
 
     const {
         users,
@@ -159,6 +160,7 @@ function UsersPage() {
                         onDelete={handleDelete}
                         deletingUserId={deletingUserId}
                         canEdit={canEdit}
+                        canDelete={canDelete}
                     />
                 </>
             )}

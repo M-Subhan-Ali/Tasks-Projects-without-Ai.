@@ -20,8 +20,12 @@ from app.database import Base
 
 
 class Role(StrEnum):
-    ADMIN = "admin"
-    VIEWER = "viewer"
+    """What an account may do. Who may do what is decided in the routers
+    (require_role); this list must match ck_accounts_role below."""
+
+    ADMIN = "admin"  # everything, including deleting users and managing webhooks
+    EDITOR = "editor"  # read, create and update users
+    VIEWER = "viewer"  # read users
 
 
 class WebhookEvent(StrEnum):
@@ -72,10 +76,11 @@ class Account(Base):
 
     __tablename__ = "accounts"
     __table_args__ = (
-        # The database itself rejects any role other than admin/viewer,
+        # The database itself rejects any role other than admin/editor/viewer,
         # even if a bug or a manual INSERT bypasses the Python code.
+        # Changed by migrations only (0003 created it, 0006 added editor).
         CheckConstraint(
-            "role IN ('admin', 'viewer')",
+            "role IN ('admin', 'editor', 'viewer')",
             name="ck_accounts_role",
         ),
         UniqueConstraint("email", name="uq_accounts_email"),

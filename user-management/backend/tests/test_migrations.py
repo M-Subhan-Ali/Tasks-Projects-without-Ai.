@@ -1,4 +1,5 @@
-"""Migration 0005 (unique email for active users only), run on a real SQLite file.
+"""Migrations 0005 (unique email for active users only) and 0006 (editor role),
+run on a real SQLite file.
 
 The other tests build the schema straight from the models. These run the
 actual Alembic scripts against a temporary database file that already holds
@@ -86,7 +87,7 @@ def test_upgrade_keeps_existing_rows_and_allows_reuse(
     with pytest.raises(sqlite3.IntegrityError):
         insert_user(connect, "sara@example.com", is_deleted=0)
 
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0005")
 
     assert revision(connect) == "0005"
     # Every row is still there, unchanged.
@@ -104,7 +105,7 @@ def test_upgrade_keeps_existing_rows_and_allows_reuse(
 def test_downgrade_restores_unique_email_for_every_row(
     alembic_config: Config, connect: sqlite3.Connection
 ) -> None:
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0005")
     connect.executemany(f"INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", EXISTING_USERS)
     connect.commit()
 
@@ -121,7 +122,7 @@ def test_downgrade_restores_unique_email_for_every_row(
 def test_downgrade_is_refused_when_an_email_was_reused(
     alembic_config: Config, connect: sqlite3.Connection
 ) -> None:
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0005")
     connect.executemany(f"INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", EXISTING_USERS)
     connect.commit()
     insert_user(connect, "sara@example.com", is_deleted=0)  # reuse the deleted user's email
@@ -134,3 +135,88 @@ def test_downgrade_is_refused_when_an_email_was_reused(
     assert revision(connect) == "0005"
     assert all_users(connect) == before
     assert index_sql(connect) is not None
+
+
+# --- 0006: editor role ----------------------------------------------------------------
+
+ACCOUNT_COLUMNS = "id, email, hashed_password, role, created_at"
+# An admin and a viewer, as they would exist before 0006.
+EXISTING_ACCOUNTS = [
+    (1, "admin@example.com", "$argon2id$admin-hash", "admin", "2026-11-20 10:00:00"),
+    (2, "viewer@example.com", "$argon2id$viewer-hash", "viewer", "2026-11-21 10:00:00"),
+]
+
+
+def all_accounts(connection: sqlite3.Connection) -> list[tuple]:
+    return connection.execute(f"SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY id").fetchall()
+
+
+def insert_account(connection: sqlite3.Connection, email: str, role: str) -> None:
+    try:
+        connection.execute(
+            "INSERT INTO accounts (email, hashed_password, role) VALUES (?, ?, ?)", (email, "x", role)
+        )
+        connection.commit()
+    except sqlite3.IntegrityError:
+        connection.rollback()  # release the lock before Alembic's next step
+        raise
+
+
+def add_existing_accounts(alembic_config: Config, connect: sqlite3.Connection) -> None:
+    command.upgrade(alembic_config, "0005")
+    connect.executemany(
+        f"INSERT INTO accounts ({ACCOUNT_COLUMNS}) VALUES (?, ?, ?, ?, ?)", EXISTING_ACCOUNTS
+    )
+    connect.commit()
+
+
+def test_0006_keeps_existing_accounts_and_allows_editor(
+    alembic_config: Config, connect: sqlite3.Connection
+) -> None:
+    add_existing_accounts(alembic_config, connect)
+    # Before 0006, the database refuses an editor.
+    with pytest.raises(sqlite3.IntegrityError, match="ck_accounts_role"):
+        insert_account(connect, "early.editor@example.com", "editor")
+
+    command.upgrade(alembic_config, "head")
+
+    assert revision(connect) == "0006"
+    # Existing admins and viewers are unchanged (role, hash, created_at, id).
+    assert all_accounts(connect) == EXISTING_ACCOUNTS
+    insert_account(connect, "editor@example.com", "editor")
+    # The role rule still exists, and so does the unique email.
+    with pytest.raises(sqlite3.IntegrityError, match="ck_accounts_role"):
+        insert_account(connect, "bad@example.com", "superuser")
+    with pytest.raises(sqlite3.IntegrityError, match="accounts.email"):
+        insert_account(connect, "admin@example.com", "viewer")
+
+
+def test_0006_downgrade_restores_the_old_roles(
+    alembic_config: Config, connect: sqlite3.Connection
+) -> None:
+    add_existing_accounts(alembic_config, connect)
+    command.upgrade(alembic_config, "head")
+
+    command.downgrade(alembic_config, "0005")
+
+    assert revision(connect) == "0005"
+    assert all_accounts(connect) == EXISTING_ACCOUNTS
+    with pytest.raises(sqlite3.IntegrityError, match="ck_accounts_role"):
+        insert_account(connect, "editor@example.com", "editor")
+
+
+def test_0006_downgrade_is_refused_while_editors_exist(
+    alembic_config: Config, connect: sqlite3.Connection
+) -> None:
+    add_existing_accounts(alembic_config, connect)
+    command.upgrade(alembic_config, "head")
+    insert_account(connect, "editor@example.com", "editor")
+    before = all_accounts(connect)
+
+    with pytest.raises(RuntimeError, match="Cannot downgrade"):
+        command.downgrade(alembic_config, "0005")
+
+    # Nothing changed: same revision, same accounts, editors still allowed.
+    assert revision(connect) == "0006"
+    assert all_accounts(connect) == before
+    insert_account(connect, "second.editor@example.com", "editor")

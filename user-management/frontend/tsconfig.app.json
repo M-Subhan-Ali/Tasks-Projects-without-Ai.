@@ -23,5 +23,7 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  /* Tests run with vitest (npm test), not in the production build. */
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
 }

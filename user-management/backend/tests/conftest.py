@@ -136,6 +136,11 @@ def admin_headers(db_session: Session) -> dict[str, str]:
 
 
 @pytest.fixture
+def editor_headers(db_session: Session) -> dict[str, str]:
+    return _auth_headers(db_session, "editor@test.com", Role.EDITOR)
+
+
+@pytest.fixture
 def viewer_headers(db_session: Session) -> dict[str, str]:
     return _auth_headers(db_session, "viewer@test.com", Role.VIEWER)
 
@@ -147,6 +152,12 @@ def admin_client(client: TestClient, admin_headers: dict[str, str]) -> TestClien
     Depends on `client` so the get_db override is in place.
     """
     return TestClient(app, raise_server_exceptions=False, headers=admin_headers)
+
+
+@pytest.fixture
+def editor_client(client: TestClient, editor_headers: dict[str, str]) -> TestClient:
+    """A client that sends an editor token with every request."""
+    return TestClient(app, raise_server_exceptions=False, headers=editor_headers)
 
 
 @pytest.fixture

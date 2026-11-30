@@ -1,7 +1,7 @@
 """HTTP layer for /webhooks: manage subscriptions and read their delivery history.
 
 Admin only: a webhook sends user data to an outside URL, so only admins may
-decide where it goes.
+decide where it goes. Editors and viewers get 403.
 """
 
 from typing import Annotated
