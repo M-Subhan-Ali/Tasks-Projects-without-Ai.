@@ -1,5 +1,7 @@
 # Fundamental Week
 
+[![CI](https://github.com/M-Subhan-Ali/Tasks-Projects-without-Ai./actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/M-Subhan-Ali/Tasks-Projects-without-Ai./actions/workflows/ci.yml)
+
 | Folder | Task | What it is |
 |---|---|---|
 | [`counter/`](counter/) | Task 2 | Counter app (Create React App) |
