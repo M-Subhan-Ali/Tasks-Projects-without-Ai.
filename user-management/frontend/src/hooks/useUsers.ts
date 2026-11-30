@@ -27,12 +27,15 @@ function useUsers() {
     const [errorMessage, setErrorMessage] = useState("");
     const [reloadCount, setReloadCount] = useState(0);
 
+    // "" = every department. A dropdown, so it is sent straight away (no delay).
+    const [departmentFilter, setDepartmentFilter] = useState("");
+
     useEffect(() => {
         // Ignore a response that arrives after a newer request was started,
         // so slow old results never overwrite fresh ones.
         let isStale = false;
 
-        getUsers({ search, page, limit: PAGE_SIZE })
+        getUsers({ search, departmentId: departmentFilter, page, limit: PAGE_SIZE })
             .then((data) => {
                 if (isStale) {
                     return;
@@ -60,7 +63,7 @@ function useUsers() {
         return () => {
             isStale = true;
         };
-    }, [search, page, reloadCount]);
+    }, [search, departmentFilter, page, reloadCount]);
 
     useEffect(() => () => clearTimeout(searchTimer.current), []);
 
@@ -81,6 +84,11 @@ function useUsers() {
             setSearch(value.trim());
             setPage(1);
         }, SEARCH_DELAY_MS);
+    };
+
+    const changeDepartmentFilter = (value: string) => {
+        setDepartmentFilter(value);
+        setPage(1);
     };
 
     // After any change, reload the current page from the server: the server
@@ -109,11 +117,13 @@ function useUsers() {
         page,
         totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
         searchInput,
-        isSearching: search !== "",
+        isSearching: search !== "" || departmentFilter !== "",
+        departmentFilter,
         loadStatus,
         errorMessage,
         retryLoad,
         changeSearch,
+        changeDepartmentFilter,
         setPage,
         addUser,
         editUser,

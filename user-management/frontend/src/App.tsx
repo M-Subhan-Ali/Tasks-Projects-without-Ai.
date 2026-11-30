@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import ProtectedRoute from "./components/ProtectedRoute";
+import DepartmentsPage from "./pages/DepartmentsPage";
 import LoginPage from "./pages/LoginPage";
 import RegisterPage from "./pages/RegisterPage";
 import UsersPage from "./pages/UsersPage";
@@ -15,6 +16,14 @@ function App() {
                 element={
                     <ProtectedRoute>
                         <UsersPage />
+                    </ProtectedRoute>
+                }
+            />
+            <Route
+                path="/departments"
+                element={
+                    <ProtectedRoute>
+                        <DepartmentsPage />
                     </ProtectedRoute>
                 }
             />

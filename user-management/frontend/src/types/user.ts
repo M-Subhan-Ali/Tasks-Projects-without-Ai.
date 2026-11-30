@@ -2,6 +2,17 @@ export interface Company {
     name: string;
 }
 
+export interface Department {
+    id: number;
+    name: string;
+}
+
+// What GET /departments returns for each department.
+export interface DepartmentDetails extends Department {
+    created_at: string;
+    user_count: number; // active users in this department
+}
+
 export interface User {
     id: number;
     name: string;
@@ -9,9 +20,13 @@ export interface User {
     phone: string;
     city: string | null;
     company: Company;
+    department: Department | null; // null when the user has no department
 }
 
-export type UserPayload = Omit<User, "id">;
+// What POST/PUT /users expect: the department is sent by id.
+export type UserPayload = Omit<User, "id" | "department"> & {
+    department_id: number | null;
+};
 
 export interface UserListResponse {
     items: User[];
@@ -22,6 +37,7 @@ export interface UserListResponse {
 
 export interface UserQuery {
     search: string;
+    departmentId: string; // "" = every department
     page: number;
     limit: number;
 }
@@ -42,6 +58,7 @@ export interface UserFormData {
     phone: string;
     city: string;
     company: string;
+    department: string; // the department id as text, "" for no department
 }
 
 export type FormErrors = Partial<Record<keyof UserFormData, string>>;

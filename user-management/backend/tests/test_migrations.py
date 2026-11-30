@@ -1,5 +1,5 @@
-"""Migrations 0005 (unique email for active users only) and 0006 (editor role),
-run on a real SQLite file.
+"""Migrations 0005 (unique email for active users only), 0006 (editor role) and
+0007 (departments), run on a real SQLite file.
 
 The other tests build the schema straight from the models. These run the
 actual Alembic scripts against a temporary database file that already holds
@@ -178,7 +178,7 @@ def test_0006_keeps_existing_accounts_and_allows_editor(
     with pytest.raises(sqlite3.IntegrityError, match="ck_accounts_role"):
         insert_account(connect, "early.editor@example.com", "editor")
 
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0006")
 
     assert revision(connect) == "0006"
     # Existing admins and viewers are unchanged (role, hash, created_at, id).
@@ -195,7 +195,7 @@ def test_0006_downgrade_restores_the_old_roles(
     alembic_config: Config, connect: sqlite3.Connection
 ) -> None:
     add_existing_accounts(alembic_config, connect)
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0006")
 
     command.downgrade(alembic_config, "0005")
 
@@ -209,7 +209,7 @@ def test_0006_downgrade_is_refused_while_editors_exist(
     alembic_config: Config, connect: sqlite3.Connection
 ) -> None:
     add_existing_accounts(alembic_config, connect)
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0006")
     insert_account(connect, "editor@example.com", "editor")
     before = all_accounts(connect)
 
@@ -220,3 +220,68 @@ def test_0006_downgrade_is_refused_while_editors_exist(
     assert revision(connect) == "0006"
     assert all_accounts(connect) == before
     insert_account(connect, "second.editor@example.com", "editor")
+
+
+# --- 0007: departments -----------------------------------------------------------------
+
+
+def user_columns(connection: sqlite3.Connection) -> list[str]:
+    return [row[1] for row in connection.execute("PRAGMA table_info(users)")]
+
+
+def test_0007_keeps_existing_users_with_no_department(
+    alembic_config: Config, connect: sqlite3.Connection
+) -> None:
+    command.upgrade(alembic_config, "0006")
+    connect.executemany(f"INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", EXISTING_USERS)
+    connect.commit()
+
+    command.upgrade(alembic_config, "head")
+
+    assert revision(connect) == "0007"
+    # Every user is still there, unchanged, with no department.
+    assert all_users(connect) == EXISTING_USERS
+    assert connect.execute("SELECT department_id FROM users").fetchall() == [(None,), (None,)]
+    # The foreign key exists and points at departments.id.
+    [foreign_key] = connect.execute("PRAGMA foreign_key_list(users)").fetchall()
+    assert (foreign_key[2], foreign_key[3], foreign_key[4]) == ("departments", "department_id", "id")
+    # The partial unique email index from 0005 survived the table copy.
+    sql = index_sql(connect)
+    assert sql is not None and "is_deleted = 0" in sql
+    # Department names are unique.
+    connect.execute("INSERT INTO departments (name) VALUES ('Engineering')")
+    with pytest.raises(sqlite3.IntegrityError, match="departments.name"):
+        connect.execute("INSERT INTO departments (name) VALUES ('Engineering')")
+    connect.rollback()
+
+
+def test_0007_downgrade_removes_departments(
+    alembic_config: Config, connect: sqlite3.Connection
+) -> None:
+    command.upgrade(alembic_config, "0006")
+    connect.executemany(f"INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", EXISTING_USERS)
+    connect.commit()
+    command.upgrade(alembic_config, "head")
+
+    command.downgrade(alembic_config, "0006")
+
+    assert revision(connect) == "0006"
+    assert all_users(connect) == EXISTING_USERS
+    assert "department_id" not in user_columns(connect)
+    tables = [row[0] for row in connect.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    assert "departments" not in tables
+
+
+def test_0007_downgrade_is_refused_while_departments_exist(
+    alembic_config: Config, connect: sqlite3.Connection
+) -> None:
+    command.upgrade(alembic_config, "head")
+    connect.execute("INSERT INTO departments (name) VALUES ('Engineering')")
+    connect.commit()
+
+    with pytest.raises(RuntimeError, match="Cannot downgrade"):
+        command.downgrade(alembic_config, "0006")
+
+    assert revision(connect) == "0007"
+    assert "department_id" in user_columns(connect)
+    assert connect.execute("SELECT name FROM departments").fetchall() == [("Engineering",)]

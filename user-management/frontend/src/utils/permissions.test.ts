@@ -3,21 +3,23 @@ import { describe, expect, it } from "vitest";
 import type { Role } from "../types/auth";
 import { getPermissions } from "./permissions";
 
+const NOTHING = { canEdit: false, canDelete: false, canManageDepartments: false };
+
 describe("getPermissions", () => {
-    it("admin: add, edit and delete (unchanged)", () => {
-        expect(getPermissions("admin")).toEqual({ canEdit: true, canDelete: true });
+    it("admin: add, edit and delete users, and manage departments (unchanged)", () => {
+        expect(getPermissions("admin")).toEqual({ canEdit: true, canDelete: true, canManageDepartments: true });
     });
 
-    it("editor: add and edit, but no delete", () => {
-        expect(getPermissions("editor")).toEqual({ canEdit: true, canDelete: false });
+    it("editor: add and edit users, but no delete and no department changes", () => {
+        expect(getPermissions("editor")).toEqual({ canEdit: true, canDelete: false, canManageDepartments: false });
     });
 
     it("viewer: read only (unchanged)", () => {
-        expect(getPermissions("viewer")).toEqual({ canEdit: false, canDelete: false });
+        expect(getPermissions("viewer")).toEqual(NOTHING);
     });
 
     it("no account or an unknown role gets nothing", () => {
-        expect(getPermissions(undefined)).toEqual({ canEdit: false, canDelete: false });
-        expect(getPermissions("superuser" as Role)).toEqual({ canEdit: false, canDelete: false });
+        expect(getPermissions(undefined)).toEqual(NOTHING);
+        expect(getPermissions("superuser" as Role)).toEqual(NOTHING);
     });
 });

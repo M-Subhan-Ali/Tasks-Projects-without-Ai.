@@ -1,10 +1,11 @@
 import { useState } from "react";
 import type { SubmitEvent } from "react";
 
-import type { FormErrors, User, UserFormData } from "../types/user";
+import type { Department, FormErrors, User, UserFormData } from "../types/user";
 
 interface UserFormProps {
     user?: User;
+    departments: Department[];
     existingEmails: string[];
     isSubmitting: boolean;
     onSubmit: (formData: UserFormData) => void;
@@ -17,6 +18,7 @@ const initialFormData: UserFormData = {
     phone: "",
     city: "",
     company: "",
+    department: "",
 };
 
 const NAME_PATTERN = /^[A-Za-z\s.'-]+$/;
@@ -35,11 +37,13 @@ function getInitialFormData(user?: User): UserFormData {
         phone: user.phone,
         city: user.city ?? "",
         company: user.company.name,
+        department: user.department ? String(user.department.id) : "",
     };
 }
 
 function UserForm({
     user,
+    departments,
     existingEmails,
     isSubmitting,
     onSubmit,
@@ -123,8 +127,16 @@ function UserForm({
             phone: formData.phone.trim(),
             city: formData.city.trim(),
             company: formData.company.trim(),
+            department: formData.department,
         });
     };
+
+    // The user's current department is always an option, even if the list
+    // failed to load, so saving never drops it by accident.
+    const departmentOptions =
+        user?.department && !departments.some((d) => d.id === user.department?.id)
+            ? [user.department, ...departments]
+            : departments;
 
     return (
         <form className="card" onSubmit={handleSubmit} noValidate>
@@ -206,6 +218,23 @@ function UserForm({
                 {errors.company && (
                     <span className="error-text">{errors.company}</span>
                 )}
+            </div>
+
+            <div>
+                <label htmlFor="department">Department (optional)</label>
+
+                <select
+                    id="department"
+                    value={formData.department}
+                    onChange={(e) => handleChange("department", e.target.value)}
+                >
+                    <option value="">No department</option>
+                    {departmentOptions.map((department) => (
+                        <option key={department.id} value={String(department.id)}>
+                            {department.name}
+                        </option>
+                    ))}
+                </select>
             </div>
 
             <div className="form-actions">

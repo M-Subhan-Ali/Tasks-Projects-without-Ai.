@@ -1,3 +1,5 @@
+import { NavLink } from "react-router-dom";
+
 import useAuth from "../hooks/useAuth";
 
 function AppHeader() {
@@ -9,6 +11,14 @@ function AppHeader() {
 
     return (
         <header className="app-header">
+            <nav className="app-nav" aria-label="Main">
+                {/* NavLink adds the "active" class to the link of the current page. */}
+                <NavLink to="/" end>
+                    Users
+                </NavLink>
+                <NavLink to="/departments">Departments</NavLink>
+            </nav>
+
             <span>
                 Signed in as <strong>{account.email}</strong>{" "}
                 <span className={`role-badge role-${account.role}`}>{account.role}</span>

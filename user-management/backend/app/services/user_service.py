@@ -12,9 +12,9 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.exceptions import EmailAlreadyExists, UserNotFound
+from app.exceptions import EmailAlreadyExists, UnknownDepartment, UserNotFound
 from app.models import User
-from app.repositories import user_repository
+from app.repositories import department_repository, user_repository
 from app.schemas import UserCreate, UserUpdate
 
 # Log IDs and field NAMES only, never the values (names, emails, phones).
@@ -29,11 +29,21 @@ class UserPage:
     limit: int
 
 
-def list_users(db: Session, search: str | None, page: int, limit: int) -> UserPage:
+def list_users(
+    db: Session,
+    search: str | None,
+    page: int,
+    limit: int,
+    department_id: int | None = None,
+) -> UserPage:
+    """A department_id that matches no department simply matches no users (an
+    empty page), like a search text that matches nobody."""
     search_text = search.strip() if search else None
     offset = (page - 1) * limit
 
-    users, total = user_repository.search_active_users(db, search_text, offset, limit)
+    users, total = user_repository.search_active_users(
+        db, search_text, department_id, offset, limit
+    )
 
     return UserPage(users=users, total=total, page=page, limit=limit)
 
@@ -49,6 +59,7 @@ def get_user(db: Session, user_id: int) -> User:
 
 def create_user(db: Session, user_data: UserCreate) -> User:
     _ensure_email_available(db, user_data.email)
+    _ensure_department_exists(db, user_data.department_id)
 
     user = User(**_to_column_values(user_data.model_dump()))
 
@@ -90,6 +101,8 @@ def _apply_changes(db: Session, user_id: int, changes: dict[str, Any]) -> User:
     new_email = changes.get("email")
     if new_email is not None:
         _ensure_email_available(db, new_email, exclude_user_id=user_id)
+    # None (no department, or PATCH {"department_id": null}) needs no check.
+    _ensure_department_exists(db, changes.get("department_id"))
 
     for column, value in _to_column_values(changes).items():
         setattr(user, column, value)
@@ -120,6 +133,12 @@ def _ensure_email_available(
     if user_repository.email_exists(db, email, exclude_user_id):
         logger.info("Rejected: email already used by another user")
         raise EmailAlreadyExists(email)
+
+
+def _ensure_department_exists(db: Session, department_id: int | None) -> None:
+    if department_id is not None and department_repository.get(db, department_id) is None:
+        logger.info("Rejected: unknown department_id=%s", department_id)
+        raise UnknownDepartment(department_id)
 
 
 def _raise_if_duplicate_email(error: IntegrityError, email: str) -> None:

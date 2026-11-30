@@ -52,8 +52,11 @@ def get_users(
     search: Annotated[str | None, Query(max_length=100, description="Match name or email")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     limit: Annotated[int, Query(ge=1, le=50)] = 10,
+    department_id: Annotated[
+        int | None, Query(ge=1, description="Only users in this department")
+    ] = None,
 ) -> UserListResponse:
-    result = user_service.list_users(db, search, page, limit)
+    result = user_service.list_users(db, search, page, limit, department_id)
 
     return UserListResponse(
         items=[UserResponse.from_model(user) for user in result.users],

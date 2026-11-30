@@ -1,4 +1,4 @@
-import type { User } from "../types/user";
+import type { Department, User } from "../types/user";
 import Pagination from "./Pagination";
 import SearchInput from "./SearchInput";
 
@@ -8,8 +8,11 @@ interface UserTableProps {
     page: number;
     totalPages: number;
     searchInput: string;
-    isSearching: boolean;
+    isSearching: boolean; // a search text or a department filter is active
     onSearchChange: (value: string) => void;
+    departments: Department[];
+    departmentFilter: string; // department id, "" = all
+    onDepartmentFilterChange: (value: string) => void;
     onPageChange: (page: number) => void;
     onEdit: (user: User) => void;
     onDelete: (user: User) => void;
@@ -29,6 +32,9 @@ function UserTable({
     searchInput,
     isSearching,
     onSearchChange,
+    departments,
+    departmentFilter,
+    onDepartmentFilterChange,
     onPageChange,
     onEdit,
     onDelete,
@@ -40,11 +46,27 @@ function UserTable({
         <div className="card">
             <h2>User List</h2>
 
-            <SearchInput
-                value={searchInput}
-                placeholder="Search by name or email..."
-                onChange={onSearchChange}
-            />
+            <div className="filters">
+                <SearchInput
+                    value={searchInput}
+                    placeholder="Search by name or email..."
+                    onChange={onSearchChange}
+                />
+
+                <select
+                    className="filter-select"
+                    aria-label="Filter by department"
+                    value={departmentFilter}
+                    onChange={(e) => onDepartmentFilterChange(e.target.value)}
+                >
+                    <option value="">All departments</option>
+                    {departments.map((department) => (
+                        <option key={department.id} value={String(department.id)}>
+                            {department.name}
+                        </option>
+                    ))}
+                </select>
+            </div>
 
             <p className="muted">Total Records: {total}</p>
 
@@ -67,6 +89,7 @@ function UserTable({
                                     <th>Phone</th>
                                     <th>City</th>
                                     <th>Company</th>
+                                    <th>Department</th>
                                     {canEdit && <th>Actions</th>}
                                 </tr>
                             </thead>
@@ -79,6 +102,7 @@ function UserTable({
                                         <td>{user.phone}</td>
                                         <td>{user.city ?? "—"}</td>
                                         <td>{user.company.name}</td>
+                                        <td>{user.department?.name ?? "—"}</td>
                                         {canEdit && (
                                             <td>
                                                 <button

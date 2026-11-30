@@ -14,6 +14,9 @@ function toPayload(formData: UserFormData): UserPayload {
         phone: formData.phone,
         city: formData.city || null,
         company: { name: formData.company },
+        // Always sent: edits use PUT, which replaces every field, so leaving it
+        // out would remove the user's department.
+        department_id: formData.department ? Number(formData.department) : null,
     };
 }
 
@@ -25,6 +28,10 @@ export function getUsers(query: UserQuery): Promise<UserListResponse> {
 
     if (query.search) {
         params.set("search", query.search);
+    }
+    // The server filters in SQL; the page and total cover only this department.
+    if (query.departmentId) {
+        params.set("department_id", query.departmentId);
     }
 
     return request<UserListResponse>(`/users?${params.toString()}`);
