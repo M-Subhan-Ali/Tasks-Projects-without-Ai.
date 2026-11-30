@@ -3,8 +3,9 @@
 No database queries and no business rules here.
 
 Access:
-- every route needs a valid token (router-level dependency): viewers can read;
-- routes that change data also need the admin role (require_role).
+- every route needs a valid token (router-level dependency): every role can read;
+- create and update (POST, PUT, PATCH) need the admin or editor role;
+- delete needs the admin role (require_role). An editor gets 403.
 
 Webhooks: after a user is created, updated or deleted SUCCESSFULLY, the event
 is queued as a background task (sent after the response). If the service
@@ -31,6 +32,7 @@ router = APIRouter(
 DbSession = Annotated[Session, Depends(get_db)]
 SessionFactory = Annotated[sessionmaker[Session], Depends(get_session_factory)]
 ADMIN_ONLY = [Depends(require_role(Role.ADMIN))]
+ADMIN_OR_EDITOR = [Depends(require_role(Role.ADMIN, Role.EDITOR))]
 
 
 def _queue_webhook(
@@ -70,7 +72,7 @@ def get_user(user_id: int, db: DbSession) -> UserResponse:
     "",
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=ADMIN_ONLY,
+    dependencies=ADMIN_OR_EDITOR,
 )
 def create_user(
     user_data: UserCreate,
@@ -83,7 +85,7 @@ def create_user(
     return user
 
 
-@router.put("/{user_id}", response_model=UserResponse, dependencies=ADMIN_ONLY)
+@router.put("/{user_id}", response_model=UserResponse, dependencies=ADMIN_OR_EDITOR)
 def replace_user(
     user_id: int,
     user_data: UserCreate,
@@ -96,7 +98,7 @@ def replace_user(
     return user
 
 
-@router.patch("/{user_id}", response_model=UserResponse, dependencies=ADMIN_ONLY)
+@router.patch("/{user_id}", response_model=UserResponse, dependencies=ADMIN_OR_EDITOR)
 def update_user(
     user_id: int,
     user_data: UserUpdate,
@@ -112,7 +114,7 @@ def update_user(
 @router.delete(
     "/{user_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=ADMIN_ONLY,
+    dependencies=ADMIN_ONLY,  # editors may not delete
 )
 def delete_user(
     user_id: int,

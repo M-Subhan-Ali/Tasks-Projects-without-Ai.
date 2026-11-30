@@ -16,6 +16,8 @@ interface UserTableProps {
     deletingUserId?: number;
     // Viewers get a read-only table: no Actions column.
     canEdit: boolean;
+    // Editors can edit but not delete: no Delete button.
+    canDelete: boolean;
 }
 
 // Presentational only: searching and paging happen on the server (see useUsers).
@@ -32,6 +34,7 @@ function UserTable({
     onDelete,
     deletingUserId,
     canEdit,
+    canDelete,
 }: UserTableProps) {
     return (
         <div className="card">
@@ -85,15 +88,17 @@ function UserTable({
                                                     Edit
                                                 </button>
 
-                                                <button
-                                                    className="btn-danger"
-                                                    onClick={() => onDelete(user)}
-                                                    disabled={deletingUserId === user.id}
-                                                >
-                                                    {deletingUserId === user.id
-                                                        ? "Deleting..."
-                                                        : "Delete"}
-                                                </button>
+                                                {canDelete && (
+                                                    <button
+                                                        className="btn-danger"
+                                                        onClick={() => onDelete(user)}
+                                                        disabled={deletingUserId === user.id}
+                                                    >
+                                                        {deletingUserId === user.id
+                                                            ? "Deleting..."
+                                                            : "Delete"}
+                                                    </button>
+                                                )}
                                             </td>
                                         )}
                                     </tr>

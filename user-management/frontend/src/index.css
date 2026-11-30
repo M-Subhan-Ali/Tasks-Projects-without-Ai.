@@ -33,6 +33,8 @@
 
   --color-admin-bg: #fff7ed;
   --color-admin-text: #c2410c;
+  --color-editor-bg: #eff6ff;
+  --color-editor-text: #1d4ed8;
   --color-viewer-bg: #f1f5f9;
   --color-viewer-text: #475569;
 
@@ -68,6 +70,8 @@
 
     --color-admin-bg: rgb(249 115 22 / 15%);
     --color-admin-text: #fdba74;
+    --color-editor-bg: rgb(59 130 246 / 15%);
+    --color-editor-text: #93c5fd;
     --color-viewer-bg: rgb(148 163 184 / 15%);
     --color-viewer-text: #cbd5e1;
 
@@ -324,6 +328,11 @@ input:focus {
 .role-admin {
   background-color: var(--color-admin-bg);
   color: var(--color-admin-text);
+}
+
+.role-editor {
+  background-color: var(--color-editor-bg);
+  color: var(--color-editor-text);
 }
 
 .role-viewer {
