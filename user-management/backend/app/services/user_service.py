@@ -12,8 +12,9 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db_errors import is_unique_violation
 from app.exceptions import EmailAlreadyExists, UnknownDepartment, UserNotFound
-from app.models import User
+from app.models import ACTIVE_USER_EMAIL_INDEX, User
 from app.repositories import department_repository, user_repository
 from app.schemas import UserCreate, UserUpdate
 
@@ -148,6 +149,6 @@ def _raise_if_duplicate_email(error: IntegrityError, email: str) -> None:
     constraint that failed, report it as a normal duplicate (409). Any other
     integrity error is unexpected, so the caller re-raises it (500).
     """
-    if "users.email" in str(error.orig):
+    if is_unique_violation(error, ACTIVE_USER_EMAIL_INDEX, "users.email"):
         logger.warning("Duplicate email caught by the database UNIQUE constraint (race)")
         raise EmailAlreadyExists(email) from error

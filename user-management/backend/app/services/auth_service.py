@@ -11,6 +11,7 @@ import jwt
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db_errors import is_unique_violation
 from app.exceptions import EmailAlreadyExists, InvalidCredentials, NotAuthenticated
 from app.models import Account, Role
 from app.repositories import account_repository
@@ -45,7 +46,7 @@ def register(db: Session, data: RegisterRequest) -> Account:
         account = account_repository.add_account(db, account)
     except IntegrityError as error:
         # Race: another request registered the same email after our check.
-        if "accounts.email" in str(error.orig):
+        if is_unique_violation(error, "uq_accounts_email", "accounts.email"):
             logger.warning("Registration race: email taken by a concurrent request")
             raise EmailAlreadyExists(data.email) from error
         raise

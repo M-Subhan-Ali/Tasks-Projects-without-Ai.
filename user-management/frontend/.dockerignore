@@ -1,0 +1,10 @@
+# Reinstalled / rebuilt inside the image
+node_modules/
+dist/
+
+# Local settings: VITE_API_URL is passed as a build argument instead
+.env
+.env.*
+!.env.example
+
+*.md

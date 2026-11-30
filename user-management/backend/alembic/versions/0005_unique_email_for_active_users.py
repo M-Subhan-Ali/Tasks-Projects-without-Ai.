@@ -12,7 +12,7 @@ deleted users' emails can be used again.
 
 No rows are changed. SQLite can't drop a constraint in place, so batch mode
 copies the table (every row, as it is) without the old constraint and swaps
-the copy in.
+the copy in. PostgreSQL drops the constraint directly, by the name it gave it.
 """
 from typing import Sequence, Union
 
@@ -36,12 +36,32 @@ OLD_CONSTRAINT_NAME = "uq_users_email"
 NAMING_CONVENTION = {"uq": "uq_%(table_name)s_%(column_0_name)s"}
 
 
+def _email_unique_constraint_name() -> str:
+    """The name the database gave the UNIQUE(email) constraint from 0001.
+
+    0001 didn't name it, so each database picked its own name: PostgreSQL
+    uses "users_email_key". (A database that was downgraded from 0005 has
+    "uq_users_email" instead.) Reflection finds it either way.
+    """
+    for constraint in sa.inspect(op.get_bind()).get_unique_constraints("users"):
+        if constraint["column_names"] == ["email"] and constraint["name"]:
+            return constraint["name"]
+    raise RuntimeError("Cannot upgrade: no UNIQUE constraint on users.email to replace")
+
+
 def upgrade() -> None:
     """Swap the full UNIQUE(email) for a partial unique index on active users."""
-    with op.batch_alter_table(
-        "users", schema=None, naming_convention=NAMING_CONVENTION
-    ) as batch_op:
-        batch_op.drop_constraint(OLD_CONSTRAINT_NAME, type_="unique")
+    if op.get_bind().dialect.name == "sqlite":
+        # SQLite reports the constraint WITHOUT a name, so the naming
+        # convention gives it one that drop_constraint can use.
+        with op.batch_alter_table(
+            "users", schema=None, naming_convention=NAMING_CONVENTION
+        ) as batch_op:
+            batch_op.drop_constraint(OLD_CONSTRAINT_NAME, type_="unique")
+    else:
+        # Here "uq_users_email" would not exist (it's "users_email_key" on
+        # PostgreSQL), and dropping a missing constraint fails the migration.
+        op.drop_constraint(_email_unique_constraint_name(), "users", type_="unique")
 
     op.create_index(
         INDEX_NAME,
