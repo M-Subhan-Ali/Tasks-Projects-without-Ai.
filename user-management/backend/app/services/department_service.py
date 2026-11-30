@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db_errors import is_unique_violation
 from app.exceptions import DepartmentHasUsers, DepartmentNameExists, DepartmentNotFound
 from app.models import Department
 from app.repositories import department_repository
@@ -97,6 +98,6 @@ def _ensure_name_available(db: Session, name: str, exclude_id: int | None = None
 
 def _raise_if_duplicate_name(error: IntegrityError, name: str) -> None:
     """Two requests passed the name check at once: the UNIQUE constraint caught it."""
-    if "departments.name" in str(error.orig):
+    if is_unique_violation(error, "uq_departments_name", "departments.name"):
         logger.warning("Duplicate department name caught by the database (race)")
         raise DepartmentNameExists(name) from error

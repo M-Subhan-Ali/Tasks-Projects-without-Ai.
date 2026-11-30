@@ -1,0 +1,70 @@
+# The whole environment with one command, from this folder:
+#
+#     docker compose up            (add --build after code changes)
+#
+#   db        PostgreSQL 16, data kept in the "postgres-data" volume
+#   backend   the API on http://localhost:8000 (runs `alembic upgrade head` first)
+#   frontend  the React app on http://localhost:5173
+#
+# Every credential comes from the .env file next to this one (copy .env.example).
+# Nothing secret is written here: ${VAR:?message} stops `docker compose up`
+# with that message if the variable is missing.
+
+name: user-management
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env (copy .env.example)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (copy .env.example)}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env (copy .env.example)}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      # Only reachable from this computer (for psql or a database tool).
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    healthcheck:
+      # "Ready" = PostgreSQL accepts connections, not just "the container started".
+      # $$ is a literal $: the variables are read inside the container.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment:
+      # "db" is the service name above: containers reach each other by name.
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (copy .env.example)}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-30}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_SQL: ${LOG_SQL:-false}
+      ALLOW_LOCAL_WEBHOOKS: ${ALLOW_LOCAL_WEBHOOKS:-false}
+    depends_on:
+      db:
+        # Wait for the healthcheck, so `alembic upgrade head` doesn't run
+        # before PostgreSQL accepts connections.
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Used by the BROWSER, so it is localhost, not "backend".
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:5173:5173"
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

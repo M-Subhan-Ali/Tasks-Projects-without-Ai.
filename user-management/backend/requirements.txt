@@ -9,3 +9,6 @@ PyJWT==2.15.1
 httpx2==2.16.2
 # Installed with httpx2; listed because app/safe_http.py imports it directly.
 httpcore2==2.16.2
+# PostgreSQL driver (DATABASE_URL=postgresql+psycopg://...). [binary] ships the
+# C library, so nothing has to be compiled. Not needed for SQLite.
+psycopg[binary]==3.3.9

@@ -1,0 +1,18 @@
+# Kept out of the image: local environments, databases, secrets and tests.
+venv/
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local SQLite databases and their backups
+*.db
+
+# Secrets: settings come from docker-compose.yml / ../.env at runtime
+.env
+.env.*
+
+# Not needed to run the API (tests run on the host, against SQLite)
+tests/
+*.md
