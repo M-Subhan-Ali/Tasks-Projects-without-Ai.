@@ -27,6 +27,7 @@ from app.models import Account, Role
 from app.security import hash_password, verify_password
 from app.services import webhook_delivery
 from scripts import create_admin
+from tests.conftest import RunWorker
 from tests.factories import user_payload
 
 FORBIDDEN = "You do not have permission to perform this action"
@@ -62,12 +63,16 @@ def test_editor_creates_user(editor_client: TestClient) -> None:
 
 
 def test_editor_changes_send_webhooks_like_admin_changes(
-    editor_client: TestClient, admin_client: TestClient, no_real_webhook_http: list[httpx2.Request]
+    editor_client: TestClient,
+    admin_client: TestClient,
+    no_real_webhook_http: list[httpx2.Request],
+    run_worker: RunWorker,
 ) -> None:
     admin_client.post("/webhooks", json={**WEBHOOK_BODY, "events": ["user.created", "user.updated"]})
 
     user = editor_client.post("/users", json=user_payload()).json()
     editor_client.patch(f"/users/{user['id']}", json={"city": "Quetta"})
+    run_worker()
 
     events = [request.headers["X-Webhook-Event"] for request in no_real_webhook_http]
     assert events == ["user.created", "user.updated"]

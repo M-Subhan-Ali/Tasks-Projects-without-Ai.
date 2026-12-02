@@ -1,5 +1,5 @@
-"""Migrations 0005 (unique email for active users only), 0006 (editor role) and
-0007 (departments), run on a real SQLite file.
+"""Migrations 0005 (unique email for active users only), 0006 (editor role),
+0007 (departments) and 0008 (webhook outbox), run on a real SQLite file.
 
 The other tests build the schema straight from the models. These run the
 actual Alembic scripts against a temporary database file that already holds
@@ -236,7 +236,7 @@ def test_0007_keeps_existing_users_with_no_department(
     connect.executemany(f"INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", EXISTING_USERS)
     connect.commit()
 
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0007")
 
     assert revision(connect) == "0007"
     # Every user is still there, unchanged, with no department.
@@ -285,3 +285,57 @@ def test_0007_downgrade_is_refused_while_departments_exist(
     assert revision(connect) == "0007"
     assert "department_id" in user_columns(connect)
     assert connect.execute("SELECT name FROM departments").fetchall() == [("Engineering",)]
+
+
+# --- 0008: webhook_outbox --------------------------------------------------------------
+
+
+def insert_outbox_row(connection: sqlite3.Connection, status: str) -> None:
+    connection.execute(
+        "INSERT INTO webhook_subscriptions (id, url, events, secret) "
+        "VALUES (1, 'https://receiver.test/hook', '[\"user.created\"]', 'whsec_x')"
+    )
+    connection.execute(
+        "INSERT INTO webhook_outbox (subscription_id, event_id, event, payload, status, next_attempt_at) "
+        "VALUES (1, 'evt-1', 'user.created', '{}', ?, '2026-12-02 12:00:00')",
+        (status,),
+    )
+    connection.commit()
+
+
+def test_0008_adds_the_outbox_and_keeps_existing_users(
+    alembic_config: Config, connect: sqlite3.Connection
+) -> None:
+    command.upgrade(alembic_config, "0006")
+    connect.executemany(f"INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", EXISTING_USERS)
+    connect.commit()
+
+    command.upgrade(alembic_config, "head")
+
+    assert revision(connect) == "0008"
+    assert all_users(connect) == EXISTING_USERS
+    insert_outbox_row(connect, "pending")
+    [(status, attempts)] = connect.execute("SELECT status, attempts FROM webhook_outbox").fetchall()
+    assert (status, attempts) == ("pending", 0)  # the server defaults
+    # The CHECK constraint refuses an unknown status.
+    with pytest.raises(sqlite3.IntegrityError, match="ck_webhook_outbox_status"):
+        connect.execute("UPDATE webhook_outbox SET status = 'lost'")
+    connect.rollback()
+
+
+def test_0008_downgrade_is_refused_while_events_are_pending(
+    alembic_config: Config, connect: sqlite3.Connection
+) -> None:
+    command.upgrade(alembic_config, "head")
+    insert_outbox_row(connect, "pending")
+
+    with pytest.raises(RuntimeError, match="still pending"):
+        command.downgrade(alembic_config, "0007")
+    assert revision(connect) == "0008"
+
+    connect.execute("UPDATE webhook_outbox SET status = 'sent'")
+    connect.commit()
+    command.downgrade(alembic_config, "0007")
+    assert revision(connect) == "0007"
+    tables = {row[0] for row in connect.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert "webhook_outbox" not in tables

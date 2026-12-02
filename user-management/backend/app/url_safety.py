@@ -34,6 +34,11 @@ IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 # so 64:ff9b::a00:1 (really 10.0.0.1) must be unwrapped and checked as IPv4.
 _NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
 
+# Carrier-grade NAT (RFC 6598): addresses an ISP or cloud provider uses INSIDE
+# its own network (Tailscale and some Kubernetes setups use it too). Not
+# "private" in Python's list, so it gets its own explicit check.
+CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
 LOCAL_HINT = "set ALLOW_LOCAL_WEBHOOKS=true only for local development"
 
 
@@ -65,6 +70,11 @@ def check_ip(ip: IPAddress, allow_local: bool) -> None:
     """
     ip = _unwrap_ipv4(ip)
 
+    # 0.0.0.0 and :: mean "this host": on Linux, connecting to 0.0.0.0 reaches
+    # the machine itself, exactly like 127.0.0.1. Blocked even when
+    # ALLOW_LOCAL_WEBHOOKS=true: localhost is the only way to name loopback.
+    if ip.is_unspecified:
+        raise UnsafeDestination(f"{ip} is the unspecified address (it reaches this machine)")
     if ip.is_loopback:  # 127.0.0.0/8, ::1
         if allow_local:
             return
@@ -73,8 +83,10 @@ def check_ip(ip: IPAddress, allow_local: bool) -> None:
         raise UnsafeDestination(f"{ip} is a link-local address")
     if ip.is_private:  # 10/8, 172.16/12, 192.168/16, fc00::/7, 0.0.0.0/8, ...
         raise UnsafeDestination(f"{ip} is a private address")
+    if ip in CGNAT_NETWORK:
+        raise UnsafeDestination(f"{ip} is a carrier-grade NAT address (100.64.0.0/10)")
     # Anything else that isn't a normal internet address: multicast (which
-    # Python calls "global"), 100.64.0.0/10 (carrier-grade NAT), reserved...
+    # Python calls "global"), broadcast, reserved...
     if ip.is_multicast or not ip.is_global:
         raise UnsafeDestination(f"{ip} is not a public internet address")
 

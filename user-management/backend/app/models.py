@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    Text,
     UniqueConstraint,
     false,
     func,
@@ -34,6 +35,14 @@ class WebhookEvent(StrEnum):
     USER_CREATED = "user.created"
     USER_UPDATED = "user.updated"
     USER_DELETED = "user.deleted"
+
+
+class OutboxStatus(StrEnum):
+    """Where one webhook_outbox row is in its life. Must match ck_webhook_outbox_status."""
+
+    PENDING = "pending"  # waiting for the worker (first try, or a retry later)
+    SENT = "sent"  # the receiver answered 2xx
+    FAILED = "failed"  # gave up: 6 attempts failed, or the URL is blocked (SSRF)
 
 
 # Emails must be unique among ACTIVE users only. A partial unique index covers
@@ -151,6 +160,9 @@ class WebhookSubscription(Base):
     deliveries: Mapped[list["WebhookDelivery"]] = relationship(
         back_populates="subscription", cascade="all, delete-orphan"
     )
+    outbox: Mapped[list["WebhookOutbox"]] = relationship(
+        back_populates="subscription", cascade="all, delete-orphan"
+    )
 
 
 class WebhookDelivery(Base):
@@ -181,3 +193,56 @@ class WebhookDelivery(Base):
     )
 
     subscription: Mapped[WebhookSubscription] = relationship(back_populates="deliveries")
+
+
+class WebhookOutbox(Base):
+    """One event that must reach one subscription: the outbox pattern.
+
+    Written in the SAME transaction as the user change, so either both are
+    saved or neither is. scripts/webhook_worker.py sends the pending rows,
+    retries with backoff, and records every attempt in webhook_deliveries.
+    """
+
+    __tablename__ = "webhook_outbox"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'sent', 'failed')", name="ck_webhook_outbox_status"
+        ),
+        # One row per (event, subscription): an event is never queued twice
+        # for the same receiver.
+        UniqueConstraint("event_id", "subscription_id", name="uq_webhook_outbox_event_subscription"),
+        # What the worker asks for on every poll: pending rows that are due.
+        Index("ix_webhook_outbox_due", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subscription_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "webhook_subscriptions.id",
+            ondelete="CASCADE",
+            name="fk_webhook_outbox_subscription_id",
+        ),
+        index=True,
+    )
+    event_id: Mapped[str] = mapped_column(String(36))
+    event: Mapped[str] = mapped_column(String(50))
+    # The exact JSON body, serialised once when the event happened. Every
+    # attempt (and a manual resend) signs and sends these same bytes.
+    payload: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(
+        String(10), default=OutboxStatus.PENDING.value, server_default=OutboxStatus.PENDING.value
+    )
+    attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    # Pending rows are sent once this time has passed (backoff after a failure).
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Claim (lease) by one worker: while locked_until is in the future, other
+    # workers skip the row. A crashed worker's claim simply runs out.
+    locked_by: Mapped[str | None] = mapped_column(String(36), default=None)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    last_error: Mapped[str | None] = mapped_column(String(500), default=None)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+    subscription: Mapped[WebhookSubscription] = relationship(back_populates="outbox")

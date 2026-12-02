@@ -1,12 +1,12 @@
 """Webhook tests: registration, signed delivery, retries, history, and the receiver.
 
-No real HTTP is sent. The `receiver` fixture swaps the delivery code's HTTP
-client for one built on httpx2.MockTransport, which hands every request to a
-Python function instead of the network. That function records the request and
-answers with whatever status code (or network error) the test asks for.
+No real HTTP is sent. The `receiver` fixture (conftest.py) swaps the delivery
+code's HTTP client for one built on httpx2.MockTransport, which hands every
+request to a Python function instead of the network. That function records the
+request and answers with whatever status code (or network error) the test asks for.
 
-FastAPI's TestClient runs background tasks before returning, so by the time
-`admin_client.post("/users", ...)` returns, the webhook has been "delivered".
+The API only writes outbox rows; `run_worker()` does one round of the worker,
+which sends them. Retries, backoff and the outbox itself: test_webhook_outbox.py.
 """
 
 import hashlib
@@ -15,7 +15,6 @@ import json
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -25,45 +24,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import WebhookDelivery, WebhookSubscription
+from app.models import WebhookDelivery, WebhookOutbox, WebhookSubscription
 from app.services import webhook_delivery
 from scripts import webhook_receiver
-from tests.factories import user_payload
+from tests.conftest import RunWorker
+from tests.factories import FakeReceiver, user_payload
 
 RECEIVER_URL = "http://receiver.test/webhooks"
 ALL_EVENTS = ["user.created", "user.updated", "user.deleted"]
-
-# What the fake receiver answers: a status code, or a network error class to raise.
-Reply = int | type[httpx2.HTTPError]
-
-
-@dataclass
-class FakeReceiver:
-    replies: list[Reply] = field(default_factory=list)  # used in order, then 200
-    requests: list[httpx2.Request] = field(default_factory=list)
-
-    def handle(self, request: httpx2.Request) -> httpx2.Response:
-        self.requests.append(request)
-        reply = self.replies.pop(0) if self.replies else 200
-        if isinstance(reply, int):
-            return httpx2.Response(reply)
-        raise reply("simulated network failure", request=request)
-
-    def events(self) -> list[str]:
-        return [json.loads(request.content)["event"] for request in self.requests]
-
-
-@pytest.fixture
-def receiver(monkeypatch: pytest.MonkeyPatch) -> FakeReceiver:
-    fake = FakeReceiver()
-    monkeypatch.setattr(
-        webhook_delivery,
-        "create_http_client",
-        lambda: httpx2.Client(transport=httpx2.MockTransport(fake.handle)),
-    )
-    monkeypatch.setattr(webhook_delivery, "RETRY_DELAYS_SECONDS", (0, 0, 0))  # no waiting
-    return fake
-
 
 def register(admin_client: TestClient, events: list[str] = ALL_EVENTS) -> dict[str, Any]:
     response = admin_client.post("/webhooks", json={"url": RECEIVER_URL, "events": events})
@@ -122,11 +90,15 @@ def test_viewer_cannot_manage_webhooks(viewer_client: TestClient) -> None:
 # --- Payload and signature -------------------------------------------------------
 
 
-def test_user_created_sends_signed_payload(admin_client: TestClient, receiver: FakeReceiver) -> None:
+def test_user_created_sends_signed_payload(
+    admin_client: TestClient, receiver: FakeReceiver, run_worker: RunWorker
+) -> None:
     hook = register(admin_client, ["user.created"])
     sent_after = int(time.time())
 
     user = admin_client.post("/users", json=user_payload()).json()
+    assert receiver.requests == []  # the API only queued it...
+    assert run_worker() == 1  # ...the worker sends it
 
     assert len(receiver.requests) == 1
     request = receiver.requests[0]
@@ -152,7 +124,7 @@ def test_user_created_sends_signed_payload(admin_client: TestClient, receiver: F
 
 
 def test_update_and_delete_send_their_events(
-    admin_client: TestClient, receiver: FakeReceiver
+    admin_client: TestClient, receiver: FakeReceiver, run_worker: RunWorker
 ) -> None:
     register(admin_client)
     user = admin_client.post("/users", json=user_payload()).json()
@@ -160,7 +132,9 @@ def test_update_and_delete_send_their_events(
     admin_client.patch(f"/users/{user['id']}", json={"city": "Karachi"})
     admin_client.put(f"/users/{user['id']}", json=user_payload(name="Sara Khan"))
     admin_client.delete(f"/users/{user['id']}")
+    run_worker()
 
+    # Oldest first: the worker sends them in the order the changes happened.
     assert receiver.events() == ["user.created", "user.updated", "user.updated", "user.deleted"]
     payloads = [json.loads(request.content) for request in receiver.requests]
     assert payloads[1]["data"]["city"] == "Karachi"
@@ -170,13 +144,17 @@ def test_update_and_delete_send_their_events(
     assert len({payload["event_id"] for payload in payloads}) == 4
 
 
-def test_only_subscribed_events_are_sent(admin_client: TestClient, receiver: FakeReceiver) -> None:
+def test_only_subscribed_events_are_sent(
+    admin_client: TestClient, receiver: FakeReceiver, run_worker: RunWorker
+) -> None:
     register(admin_client, ["user.deleted"])
     user = admin_client.post("/users", json=user_payload()).json()
     admin_client.patch(f"/users/{user['id']}", json={"city": "Karachi"})
+    assert run_worker() == 0  # nothing was even queued
     assert receiver.requests == []
 
     admin_client.delete(f"/users/{user['id']}")
+    run_worker()
     assert receiver.events() == ["user.deleted"]
 
 
@@ -186,73 +164,33 @@ def test_http_client_uses_a_5_second_timeout() -> None:
         assert client.timeout.read == 5.0
 
 
-# --- Retries -----------------------------------------------------------------------
-
-
-def test_failed_delivery_is_retried_3_times(admin_client: TestClient, receiver: FakeReceiver) -> None:
-    receiver.replies = [500] * 10  # the receiver is broken for good
-    hook = register(admin_client, ["user.created"])
-
-    response = admin_client.post("/users", json=user_payload())
-
-    assert response.status_code == 201  # a broken receiver never breaks the API
-    assert len(receiver.requests) == 4  # 1 attempt + 3 retries, then it gives up
-    deliveries = get_deliveries(admin_client, hook["id"])
-    assert [d["attempt"] for d in deliveries] == [4, 3, 2, 1]  # newest first
-    assert all(not d["success"] and d["status_code"] == 500 for d in deliveries)
-    assert all(d["error"] == "HTTP 500" for d in deliveries)
-    assert len({d["event_id"] for d in deliveries}) == 1  # all for the same event
-
-
-def test_retry_stops_after_a_success(admin_client: TestClient, receiver: FakeReceiver) -> None:
-    receiver.replies = [503, httpx2.ConnectError]  # then 200
-    hook = register(admin_client, ["user.created"])
-
-    admin_client.post("/users", json=user_payload())
-
-    assert len(receiver.requests) == 3
-    third, second, first = get_deliveries(admin_client, hook["id"])
-    assert (first["status_code"], first["error"]) == (503, "HTTP 503")
-    assert second["status_code"] is None  # no response at all
-    assert second["error"].startswith("ConnectError")
-    assert (third["attempt"], third["success"], third["status_code"]) == (3, True, 200)
-    # Same body every time: a retry is the same event, re-signed.
-    assert len({request.content for request in receiver.requests}) == 1
-
-
-def test_timeout_counts_as_a_failed_attempt(admin_client: TestClient, receiver: FakeReceiver) -> None:
-    receiver.replies = [httpx2.ReadTimeout]
-    hook = register(admin_client, ["user.created"])
-
-    admin_client.post("/users", json=user_payload())
-
-    second, first = get_deliveries(admin_client, hook["id"])
-    assert first["error"].startswith("ReadTimeout") and not first["success"]
-    assert second["success"]
-
-
 # --- No event when the change fails ----------------------------------------------
 
 
-def test_no_webhook_when_user_change_fails(admin_client: TestClient, receiver: FakeReceiver) -> None:
+def test_no_webhook_when_user_change_fails(
+    admin_client: TestClient, receiver: FakeReceiver, run_worker: RunWorker
+) -> None:
     register(admin_client)
 
     assert admin_client.post("/users", json=user_payload(name="")).status_code == 422
+    run_worker()
     assert receiver.requests == []
 
     admin_client.post("/users", json=user_payload())  # the one success
     assert admin_client.post("/users", json=user_payload()).status_code == 409  # duplicate
     assert admin_client.patch("/users/9999", json={"city": "Karachi"}).status_code == 404
     assert admin_client.delete("/users/9999").status_code == 404
+    run_worker()
 
     assert receiver.events() == ["user.created"]
 
 
 def test_no_webhook_when_viewer_is_refused(
-    admin_client: TestClient, viewer_client: TestClient, receiver: FakeReceiver
+    admin_client: TestClient, viewer_client: TestClient, receiver: FakeReceiver, run_worker: RunWorker
 ) -> None:
     register(admin_client)
     assert viewer_client.post("/users", json=user_payload()).status_code == 403
+    assert run_worker() == 0
     assert receiver.requests == []
 
 
@@ -260,10 +198,11 @@ def test_no_webhook_when_viewer_is_refused(
 
 
 def test_delivery_attempts_are_saved_in_database(
-    admin_client: TestClient, receiver: FakeReceiver, db_session: Session
+    admin_client: TestClient, receiver: FakeReceiver, db_session: Session, run_worker: RunWorker
 ) -> None:
     hook = register(admin_client, ["user.created"])
     admin_client.post("/users", json=user_payload())
+    run_worker()
     sent_event_id = json.loads(receiver.requests[0].content)["event_id"]
 
     rows = db_session.scalars(select(WebhookDelivery)).all()
@@ -283,19 +222,23 @@ def test_deliveries_of_unknown_webhook_returns_404(admin_client: TestClient) -> 
 
 
 def test_delete_webhook_removes_it_and_its_history(
-    admin_client: TestClient, receiver: FakeReceiver, db_session: Session
+    admin_client: TestClient, receiver: FakeReceiver, db_session: Session, run_worker: RunWorker
 ) -> None:
     hook = register(admin_client, ["user.created"])
     admin_client.post("/users", json=user_payload())
+    run_worker()
+    admin_client.post("/users", json=user_payload(email="still.queued@example.com"))  # not sent yet
 
     assert admin_client.delete(f"/webhooks/{hook['id']}").status_code == 204
 
     assert admin_client.get("/webhooks").json() == []
     assert admin_client.get(f"/webhooks/{hook['id']}/deliveries").status_code == 404
     assert db_session.scalars(select(WebhookDelivery)).all() == []
+    assert db_session.scalars(select(WebhookOutbox)).all() == []  # its queue went too
     assert admin_client.delete(f"/webhooks/{hook['id']}").status_code == 404
 
     admin_client.post("/users", json=user_payload(email="other@example.com"))
+    run_worker()
     assert len(receiver.requests) == 1  # nothing sent after the webhook was deleted
 
 

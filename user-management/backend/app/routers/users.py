@@ -7,21 +7,21 @@ Access:
 - create and update (POST, PUT, PATCH) need the admin or editor role;
 - delete needs the admin role (require_role). An editor gets 403.
 
-Webhooks: after a user is created, updated or deleted SUCCESSFULLY, the event
-is queued as a background task (sent after the response). If the service
-raises (404, 409...), the line that queues it is never reached, so no event.
+Webhooks: nothing here. user_service queues the event in the webhook outbox in
+the same transaction as the change, and scripts/webhook_worker.py sends it.
+If the service raises (404, 409...), nothing is saved, so no event either.
 """
 
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
-from sqlalchemy.orm import Session, sessionmaker
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy.orm import Session
 
-from app.database import get_db, get_session_factory
+from app.database import get_db
 from app.dependencies import get_current_account, require_role
-from app.models import Role, WebhookEvent
+from app.models import Role
 from app.schemas import UserCreate, UserListResponse, UserResponse, UserUpdate
-from app.services import user_service, webhook_delivery
+from app.services import user_service
 
 router = APIRouter(
     prefix="/users",
@@ -30,20 +30,8 @@ router = APIRouter(
 )
 
 DbSession = Annotated[Session, Depends(get_db)]
-SessionFactory = Annotated[sessionmaker[Session], Depends(get_session_factory)]
 ADMIN_ONLY = [Depends(require_role(Role.ADMIN))]
 ADMIN_OR_EDITOR = [Depends(require_role(Role.ADMIN, Role.EDITOR))]
-
-
-def _queue_webhook(
-    background_tasks: BackgroundTasks,
-    session_factory: sessionmaker[Session],
-    event: WebhookEvent,
-    user: UserResponse,
-) -> None:
-    background_tasks.add_task(
-        webhook_delivery.deliver_event, session_factory, event.value, user.model_dump()
-    )
 
 
 @router.get("", response_model=UserListResponse)
@@ -80,12 +68,8 @@ def get_user(user_id: int, db: DbSession) -> UserResponse:
 def create_user(
     user_data: UserCreate,
     db: DbSession,
-    background_tasks: BackgroundTasks,
-    session_factory: SessionFactory,
 ) -> UserResponse:
-    user = UserResponse.from_model(user_service.create_user(db, user_data))
-    _queue_webhook(background_tasks, session_factory, WebhookEvent.USER_CREATED, user)
-    return user
+    return UserResponse.from_model(user_service.create_user(db, user_data))
 
 
 @router.put("/{user_id}", response_model=UserResponse, dependencies=ADMIN_OR_EDITOR)
@@ -93,12 +77,8 @@ def replace_user(
     user_id: int,
     user_data: UserCreate,
     db: DbSession,
-    background_tasks: BackgroundTasks,
-    session_factory: SessionFactory,
 ) -> UserResponse:
-    user = UserResponse.from_model(user_service.replace_user(db, user_id, user_data))
-    _queue_webhook(background_tasks, session_factory, WebhookEvent.USER_UPDATED, user)
-    return user
+    return UserResponse.from_model(user_service.replace_user(db, user_id, user_data))
 
 
 @router.patch("/{user_id}", response_model=UserResponse, dependencies=ADMIN_OR_EDITOR)
@@ -106,12 +86,8 @@ def update_user(
     user_id: int,
     user_data: UserUpdate,
     db: DbSession,
-    background_tasks: BackgroundTasks,
-    session_factory: SessionFactory,
 ) -> UserResponse:
-    user = UserResponse.from_model(user_service.update_user(db, user_id, user_data))
-    _queue_webhook(background_tasks, session_factory, WebhookEvent.USER_UPDATED, user)
-    return user
+    return UserResponse.from_model(user_service.update_user(db, user_id, user_data))
 
 
 @router.delete(
@@ -122,10 +98,6 @@ def update_user(
 def delete_user(
     user_id: int,
     db: DbSession,
-    background_tasks: BackgroundTasks,
-    session_factory: SessionFactory,
 ) -> Response:
-    # The event carries the user as it was when deleted.
-    user = UserResponse.from_model(user_service.delete_user(db, user_id))
-    _queue_webhook(background_tasks, session_factory, WebhookEvent.USER_DELETED, user)
+    user_service.delete_user(db, user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

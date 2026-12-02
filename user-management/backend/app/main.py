@@ -9,6 +9,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.exceptions import (
     AppError,
+    DeliveryAlreadySucceeded,
+    DeliveryNotFound,
+    DeliveryNotResendable,
     DepartmentHasUsers,
     DepartmentNameExists,
     DepartmentNotFound,
@@ -64,6 +67,9 @@ APP_ERROR_STATUS_CODES: dict[type[AppError], int] = {
     DepartmentNameExists: status.HTTP_409_CONFLICT,
     DepartmentHasUsers: status.HTTP_409_CONFLICT,
     UnknownDepartment: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    DeliveryNotFound: status.HTTP_404_NOT_FOUND,
+    DeliveryAlreadySucceeded: status.HTTP_409_CONFLICT,
+    DeliveryNotResendable: status.HTTP_409_CONFLICT,
 }
 
 

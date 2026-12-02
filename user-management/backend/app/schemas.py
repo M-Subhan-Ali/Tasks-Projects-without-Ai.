@@ -277,3 +277,15 @@ class WebhookDeliveryResponse(BaseModel):
     error: str | None
     duration_ms: int
     created_at: datetime
+
+
+class WebhookResendResponse(BaseModel):
+    """POST .../resend answers 202: the event is back in the outbox, and the
+    worker sends it within a few seconds, with the same event_id and body."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    event_id: str
+    event: WebhookEvent
+    status: str  # "pending"
+    next_attempt_at: datetime

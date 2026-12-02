@@ -1,7 +1,8 @@
-"""Send webhook events: sign, POST, retry, and record every attempt.
+"""Send ONE webhook attempt: sign the body, POST it, record the result.
 
-Runs as a FastAPI background task, i.e. AFTER the API response has been sent,
-so a slow or broken receiver never slows down the user's request.
+Called by the outbox worker (app/services/webhook_outbox.py, run by
+scripts/webhook_worker.py), never inside an API request. When to retry, and
+when to give up, is decided by the outbox, not here.
 
 What a receiver gets:
 
@@ -21,7 +22,7 @@ request can't resend it later with a fresh timestamp: the signature would break.
 
 SSRF: the HTTP client comes from safe_http, which checks the IP of every
 connection it opens. A blocked destination is saved as a failed attempt
-("Blocked: ...") and is not retried: the answer would be the same.
+("Blocked: ...") and the outbox does not retry it: the answer would be the same.
 """
 
 import hashlib
@@ -29,16 +30,13 @@ import hmac
 import json
 import logging
 import time
-import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 import httpx2
-from sqlalchemy.orm import Session, sessionmaker
 
 from app import config, safe_http, url_safety
 from app.models import WebhookDelivery, WebhookSubscription
-from app.repositories import webhook_repository
 
 # Log IDs, events and status codes only: never the body (user data),
 # the secret or the signature.
@@ -49,10 +47,6 @@ TIMESTAMP_HEADER = "X-Webhook-Timestamp"
 EVENT_HEADER = "X-Webhook-Event"
 
 TIMEOUT_SECONDS = 5.0
-MAX_RETRIES = 3  # 1 first attempt + up to 3 retries = at most 4 attempts
-# Wait before retry 1, 2 and 3. Growing waits give a struggling receiver time
-# to recover instead of hammering it. Tests set these to 0.
-RETRY_DELAYS_SECONDS: tuple[float, ...] = (1, 2, 4)
 MAX_ERROR_LENGTH = 500  # the size of webhook_deliveries.error
 BLOCKED_PREFIX = "Blocked: "  # error text of an attempt refused by the SSRF guard
 
@@ -61,6 +55,11 @@ def sign(secret: str, timestamp: str, body: bytes) -> str:
     message = timestamp.encode() + b"." + body
     digest = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
     return f"sha256={digest}"
+
+
+def is_blocked(delivery: WebhookDelivery) -> bool:
+    """True if the SSRF guard refused the destination (retrying can't help)."""
+    return delivery.error is not None and delivery.error.startswith(BLOCKED_PREFIX)
 
 
 def build_payload(event: str, user: dict[str, Any], event_id: str, occurred_at: datetime) -> dict[str, Any]:
@@ -72,6 +71,12 @@ def build_payload(event: str, user: dict[str, Any], event_id: str, occurred_at: 
     }
 
 
+def encode_payload(payload: dict[str, Any]) -> str:
+    """Serialise ONCE, when the event is queued: the signature of every attempt
+    must be computed over exactly the bytes that are sent."""
+    return json.dumps(payload, separators=(",", ":"))
+
+
 def create_http_client() -> httpx2.Client:
     # Checks the IP of every connection (SSRF) and never follows redirects, so
     # a receiver can't bounce our signed request to some other address.
@@ -79,62 +84,7 @@ def create_http_client() -> httpx2.Client:
     return safe_http.create_guarded_client(TIMEOUT_SECONDS, config.ALLOW_LOCAL_WEBHOOKS)
 
 
-def deliver_event(session_factory: sessionmaker[Session], event: str, user: dict[str, Any]) -> None:
-    """Background task: send one event to every subscription that asked for it."""
-    event_id = str(uuid.uuid4())
-    payload = build_payload(event, user, event_id, datetime.now(timezone.utc))
-    # Serialise ONCE: the signature must be computed over exactly the bytes sent.
-    body = json.dumps(payload, separators=(",", ":")).encode()
-
-    with session_factory() as db:
-        subscriptions = webhook_repository.list_subscriptions_for_event(db, event)
-        if not subscriptions:
-            return
-
-        logger.info(
-            "Delivering %s event_id=%s to %d webhook(s)", event, event_id, len(subscriptions)
-        )
-        with create_http_client() as client:
-            for subscription in subscriptions:
-                _deliver_with_retries(db, client, subscription, event, event_id, body)
-
-
-def _deliver_with_retries(
-    db: Session,
-    client: httpx2.Client,
-    subscription: WebhookSubscription,
-    event: str,
-    event_id: str,
-    body: bytes,
-) -> None:
-    for attempt in range(1, MAX_RETRIES + 2):
-        delivery = _attempt(client, subscription, event, event_id, body, attempt)
-        webhook_repository.add_delivery(db, delivery)
-
-        if delivery.success:
-            logger.info(
-                "Webhook delivered webhook_id=%s event=%s attempt=%d status=%s",
-                subscription.id, event, attempt, delivery.status_code,
-            )
-            return
-
-        logger.warning(
-            "Webhook delivery failed webhook_id=%s event=%s attempt=%d error=%s",
-            subscription.id, event, attempt, delivery.error,
-        )
-        if delivery.error is not None and delivery.error.startswith(BLOCKED_PREFIX):
-            # Retrying can't help: the destination is not allowed.
-            return
-        if attempt <= MAX_RETRIES:
-            time.sleep(RETRY_DELAYS_SECONDS[attempt - 1])
-
-    logger.error(
-        "Webhook gave up after %d attempts webhook_id=%s event=%s event_id=%s",
-        MAX_RETRIES + 1, subscription.id, event, event_id,
-    )
-
-
-def _attempt(
+def send_attempt(
     client: httpx2.Client,
     subscription: WebhookSubscription,
     event: str,
@@ -142,8 +92,12 @@ def _attempt(
     body: bytes,
     attempt: int,
 ) -> WebhookDelivery:
-    # A fresh timestamp (and so a fresh signature) per attempt: a retry sent
-    # minutes later must still pass the receiver's "not too old" check.
+    """POST the body once. Never raises for network problems: they come back as
+    a failed WebhookDelivery (not yet saved: the caller adds it to its session).
+
+    A fresh timestamp (and so a fresh signature) per attempt: a retry sent
+    hours later must still pass the receiver's "not too old" check.
+    """
     timestamp = str(int(time.time()))
     headers = {
         "Content-Type": "application/json",

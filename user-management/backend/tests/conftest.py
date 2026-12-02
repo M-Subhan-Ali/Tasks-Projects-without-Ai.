@@ -8,6 +8,11 @@ The real users.db is never used:
 
 No test does a real DNS lookup either: the autouse `fake_dns` fixture answers
 for url_safety.resolve().
+
+Webhooks: API requests only write outbox rows. Nothing is sent until a test
+calls `run_worker()`, which does one round of the real worker
+(webhook_outbox.run_once) against the test database. `receiver` swaps the
+worker's HTTP client for an in-memory fake, so no request leaves the test.
 """
 
 import os
@@ -20,10 +25,12 @@ os.environ["ALLOW_LOCAL_WEBHOOKS"] = "false"
 
 import ipaddress  # noqa: E402
 import socket  # noqa: E402
-from collections.abc import Generator, Iterator  # noqa: E402
+from collections.abc import Callable, Generator, Iterator  # noqa: E402
+from datetime import datetime  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Any  # noqa: E402
 
+import httpx2  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import Engine, create_engine  # noqa: E402
@@ -31,11 +38,12 @@ from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import url_safety  # noqa: E402
-from app.database import Base, get_db, get_session_factory  # noqa: E402
+from app.database import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Account, Role  # noqa: E402
 from app.security import create_access_token  # noqa: E402
-from tests.factories import PUBLIC_IP, user_payload  # noqa: E402
+from app.services import webhook_delivery, webhook_outbox  # noqa: E402
+from tests.factories import PUBLIC_IP, FakeReceiver, user_payload  # noqa: E402
 
 REAL_DB_PATH = Path(__file__).resolve().parents[1] / "users.db"
 
@@ -88,6 +96,43 @@ def engine() -> Iterator[Engine]:
 
 
 @pytest.fixture
+def session_factory(engine: Engine) -> sessionmaker[Session]:
+    """Sessions on the test database, for code that opens its own (the worker)."""
+    return sessionmaker(bind=engine, autoflush=False)
+
+
+@pytest.fixture
+def receiver(monkeypatch: pytest.MonkeyPatch) -> FakeReceiver:
+    """The worker's HTTP client answers from memory: see FakeReceiver."""
+    fake = FakeReceiver()
+    monkeypatch.setattr(
+        webhook_delivery,
+        "create_http_client",
+        lambda: httpx2.Client(transport=httpx2.MockTransport(fake.handle)),
+    )
+    return fake
+
+
+RunWorker = Callable[..., int]
+
+
+@pytest.fixture
+def run_worker(session_factory: sessionmaker[Session]) -> RunWorker:
+    """One round of the real worker: send every outbox row that is due.
+
+    run_worker()                 -> as of now
+    run_worker(at=some_datetime) -> as if the clock showed that time (backoff tests)
+    Returns how many rows it processed.
+    """
+
+    def _run(at: datetime | None = None, worker_id: str = "test-worker") -> int:
+        clock = (lambda: at) if at is not None else webhook_outbox.utcnow
+        return webhook_outbox.run_once(session_factory, worker_id, clock)
+
+    return _run
+
+
+@pytest.fixture
 def db_session(engine: Engine) -> Iterator[Session]:
     session = sessionmaker(bind=engine, autoflush=False)()
     yield session
@@ -106,9 +151,6 @@ def client(engine: Engine) -> Iterator[TestClient]:
             session.close()
 
     app.dependency_overrides[get_db] = override_get_db
-    # Background tasks (webhook deliveries) open their own sessions: point
-    # them at the test database too.
-    app.dependency_overrides[get_session_factory] = lambda: testing_session
     # raise_server_exceptions=False: let the app turn crashes into 500s,
     # like it does for real clients, instead of re-raising inside the test.
     # This client sends NO token: use it to test 401 responses.

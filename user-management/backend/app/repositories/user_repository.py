@@ -3,7 +3,6 @@
 import logging
 
 from sqlalchemy import ColumnElement, func, or_, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import User
@@ -81,12 +80,41 @@ def email_exists(db: Session, email: str, exclude_user_id: int | None = None) ->
 
 
 def add_user(db: Session, user: User) -> User:
+    """INSERT now (flush), but do NOT commit: the caller adds the webhook outbox
+    rows to the same transaction and then calls commit(). A duplicate email
+    already fails here, with IntegrityError."""
     db.add(user)
-    return _commit_and_refresh(db, user)
+    db.flush()
+    return user
 
 
 def save_user(db: Session, user: User) -> User:
-    return _commit_and_refresh(db, user)
+    """UPDATE now (flush), but do NOT commit (see add_user)."""
+    db.flush()
+    # Changing department_id doesn't update an already-loaded `department`;
+    # expire it so the webhook payload and the response read the new one.
+    db.expire(user, ["department"])
+    return user
+
+
+def commit(db: Session, user: User) -> User:
+    """Commit everything in the session (the user change and its outbox rows).
+
+    On ANY error, roll back and re-raise: after a failed flush or commit the
+    session is unusable until it is rolled back, and nothing may be half-saved.
+    """
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    db.refresh(user)
+    return user
+
+
+def rollback(db: Session) -> None:
+    db.rollback()
 
 
 def _active_user_filters(
@@ -113,19 +141,3 @@ def _active_user_filters(
 def _escape_like(text: str) -> str:
     """Make % and _ in the search text match literally instead of as wildcards."""
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _commit_and_refresh(db: Session, user: User) -> User:
-    """Commit the session. On a constraint error, roll back and re-raise.
-
-    The rollback is required: after a failed commit the session is unusable
-    until it is rolled back.
-    """
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise
-
-    db.refresh(user)
-    return user

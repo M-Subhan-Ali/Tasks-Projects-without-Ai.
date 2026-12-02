@@ -103,3 +103,26 @@ class PermissionDenied(AppError):
 
     def __init__(self) -> None:
         super().__init__("You do not have permission to perform this action")
+
+
+class DeliveryNotFound(AppError):
+    """No delivery with this id for this webhook (404)."""
+
+    def __init__(self, delivery_id: int) -> None:
+        super().__init__("Delivery not found")
+        self.delivery_id = delivery_id
+
+
+class DeliveryAlreadySucceeded(AppError):
+    """Resending an event the receiver already accepted would only duplicate it (409)."""
+
+    def __init__(self) -> None:
+        super().__init__("This event was already delivered successfully; there is nothing to resend")
+
+
+class DeliveryNotResendable(AppError):
+    """The event's body is not stored (it was sent before the outbox existed), so
+    it can't be rebuilt with the same event_id and data (409)."""
+
+    def __init__(self) -> None:
+        super().__init__("This delivery cannot be resent: it was sent before the outbox existed")

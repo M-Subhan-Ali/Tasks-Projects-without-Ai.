@@ -2,9 +2,14 @@
 
 This layer knows nothing about HTTP: it never imports FastAPI and never raises
 HTTPException. It raises application exceptions from app.exceptions instead.
+
+Webhooks: every successful create, update or delete also queues its event in
+the webhook outbox, IN THE SAME TRANSACTION (_save_with_event). If the change
+fails, no event exists; if the event can't be queued, the change is undone.
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -14,9 +19,10 @@ from sqlalchemy.orm import Session
 
 from app.db_errors import is_unique_violation
 from app.exceptions import EmailAlreadyExists, UnknownDepartment, UserNotFound
-from app.models import ACTIVE_USER_EMAIL_INDEX, User
+from app.models import ACTIVE_USER_EMAIL_INDEX, User, WebhookEvent
 from app.repositories import department_repository, user_repository
-from app.schemas import UserCreate, UserUpdate
+from app.schemas import UserCreate, UserResponse, UserUpdate
+from app.services import webhook_outbox
 
 # Log IDs and field NAMES only, never the values (names, emails, phones).
 logger = logging.getLogger(__name__)
@@ -64,11 +70,9 @@ def create_user(db: Session, user_data: UserCreate) -> User:
 
     user = User(**_to_column_values(user_data.model_dump()))
 
-    try:
-        user = user_repository.add_user(db, user)
-    except IntegrityError as error:
-        _raise_if_duplicate_email(error, user_data.email)
-        raise
+    user = _save_with_event(
+        db, user, WebhookEvent.USER_CREATED, user_repository.add_user, user_data.email
+    )
 
     logger.info("User created user_id=%s", user.id)
     return user
@@ -91,7 +95,8 @@ def delete_user(db: Session, user_id: int) -> User:
     user.is_deleted = True
     user.deleted_at = datetime.now(timezone.utc)
 
-    user = user_repository.save_user(db, user)
+    # The event carries the user as it was when deleted.
+    user = _save_with_event(db, user, WebhookEvent.USER_DELETED, user_repository.save_user, user.email)
     logger.info("User soft-deleted user_id=%s", user_id)
     return user
 
@@ -108,14 +113,44 @@ def _apply_changes(db: Session, user_id: int, changes: dict[str, Any]) -> User:
     for column, value in _to_column_values(changes).items():
         setattr(user, column, value)
 
-    try:
-        user = user_repository.save_user(db, user)
-    except IntegrityError as error:
-        _raise_if_duplicate_email(error, new_email or user.email)
-        raise
+    user = _save_with_event(
+        db, user, WebhookEvent.USER_UPDATED, user_repository.save_user, new_email or user.email
+    )
 
     logger.info("User updated user_id=%s fields=%s", user_id, sorted(changes))
     return user
+
+
+def _save_with_event(
+    db: Session,
+    user: User,
+    event: WebhookEvent,
+    write: Callable[[Session, User], User],
+    email: str,
+) -> User:
+    """Write the user change AND its webhook outbox rows, then commit both at once.
+
+    1. write() sends the INSERT/UPDATE (flush): user.id is known, and a
+       duplicate email fails here, before anything is queued;
+    2. the event is queued (outbox rows, same transaction);
+    3. one COMMIT saves both. Any failure rolls back both.
+    """
+    try:
+        user = write(db, user)
+        webhook_outbox.enqueue(db, event, UserResponse.from_model(user).model_dump(mode="json"))
+    except IntegrityError as error:
+        user_repository.rollback(db)
+        _raise_if_duplicate_email(error, email)
+        raise
+    except Exception:
+        user_repository.rollback(db)
+        raise
+
+    try:
+        return user_repository.commit(db, user)
+    except IntegrityError as error:
+        _raise_if_duplicate_email(error, email)
+        raise
 
 
 def _to_column_values(data: dict[str, Any]) -> dict[str, Any]:

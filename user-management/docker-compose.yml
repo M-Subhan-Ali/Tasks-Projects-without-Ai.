@@ -4,6 +4,7 @@
 #
 #   db        PostgreSQL 16, data kept in the "postgres-data" volume
 #   backend   the API on http://localhost:8000 (runs `alembic upgrade head` first)
+#   worker    sends the webhook events waiting in the webhook_outbox table
 #   frontend  the React app on http://localhost:5173
 #
 # Every credential comes from the .env file next to this one (copy .env.example).
@@ -11,6 +12,19 @@
 # with that message if the variable is missing.
 
 name: user-management
+
+# The API and the webhook worker run the same code with the same settings.
+# An "x-" key is ignored by Compose; the &anchor lets both services reuse it.
+x-backend-environment: &backend-environment
+  # "db" is the service name below: containers reach each other by name.
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+  JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (copy .env.example)}
+  JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-30}
+  FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+  COOKIE_SECURE: ${COOKIE_SECURE:-true}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_SQL: ${LOG_SQL:-false}
+  ALLOW_LOCAL_WEBHOOKS: ${ALLOW_LOCAL_WEBHOOKS:-false}
 
 services:
   db:
@@ -35,16 +49,7 @@ services:
 
   backend:
     build: ./backend
-    environment:
-      # "db" is the service name above: containers reach each other by name.
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (copy .env.example)}
-      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-30}
-      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
-      COOKIE_SECURE: ${COOKIE_SECURE:-true}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      LOG_SQL: ${LOG_SQL:-false}
-      ALLOW_LOCAL_WEBHOOKS: ${ALLOW_LOCAL_WEBHOOKS:-false}
+    environment: *backend-environment
     depends_on:
       db:
         # Wait for the healthcheck, so `alembic upgrade head` doesn't run
@@ -52,6 +57,24 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  worker:
+    # Same image as the API, different command: no migrations, no web server.
+    build: ./backend
+    command: ["python", "-m", "scripts.webhook_worker"]
+    environment: *backend-environment
+    depends_on:
+      db:
+        condition: service_healthy
+      # The API container runs the migrations. Until webhook_outbox exists the
+      # worker logs a database error and tries again 10 seconds later.
+      backend:
+        condition: service_started
+    # `docker compose stop` sends SIGTERM: the worker finishes the event it is
+    # sending (at most the 5 s timeout) and exits. Unsent events stay in the
+    # database and are sent when it starts again.
+    stop_grace_period: 15s
     restart: unless-stopped
 
   frontend:

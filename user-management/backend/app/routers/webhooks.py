@@ -12,7 +12,13 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import require_role
 from app.models import Role
-from app.schemas import WebhookCreate, WebhookCreatedResponse, WebhookDeliveryResponse, WebhookResponse
+from app.schemas import (
+    WebhookCreate,
+    WebhookCreatedResponse,
+    WebhookDeliveryResponse,
+    WebhookResendResponse,
+    WebhookResponse,
+)
 from app.services import webhook_service
 
 router = APIRouter(
@@ -51,3 +57,20 @@ def list_webhook_deliveries(webhook_id: int, db: DbSession) -> list[WebhookDeliv
         WebhookDeliveryResponse.model_validate(delivery)
         for delivery in webhook_service.list_deliveries(db, webhook_id)
     ]
+
+
+@router.post(
+    "/{webhook_id}/deliveries/{delivery_id}/resend",
+    response_model=WebhookResendResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def resend_webhook_delivery(webhook_id: int, delivery_id: int, db: DbSession) -> WebhookResendResponse:
+    """Send a failed delivery's event again, with the same event_id.
+
+    202 Accepted: the event is back in the outbox, and the worker sends it
+    within a few seconds. The new attempt then shows in /deliveries.
+    404 if the webhook or the delivery doesn't exist; 409 if it already succeeded.
+    """
+    return WebhookResendResponse.model_validate(
+        webhook_service.resend_delivery(db, webhook_id, delivery_id)
+    )

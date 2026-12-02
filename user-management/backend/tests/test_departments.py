@@ -217,6 +217,24 @@ def test_user_count_ignores_deleted_users(admin_client: TestClient, create_depar
     assert listed["user_count"] == 2
 
 
+def test_every_user_count_ignores_deleted_users(admin_client: TestClient, create_department: Any) -> None:
+    """The list, the details and a PATCH response all count active users only,
+    and deleting the LAST active user brings the count down to 0."""
+    department = create_department()
+    ids = [
+        admin_client.post("/users", json=user_payload(email=f"c{index}@example.com", department_id=department["id"])).json()["id"]
+        for index in range(2)
+    ]
+    for user_id in ids:
+        assert admin_client.delete(f"/users/{user_id}").status_code == 204
+
+    url = f"/departments/{department['id']}"
+    assert admin_client.get(url).json()["user_count"] == 0
+    assert admin_client.patch(url, json={"name": "Renamed"}).json()["user_count"] == 0
+    [listed] = admin_client.get("/departments").json()
+    assert listed["user_count"] == 0
+
+
 # --- Permissions ----------------------------------------------------------------------
 
 

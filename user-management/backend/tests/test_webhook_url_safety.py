@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from app import config, safe_http, url_safety
 from app.models import WebhookSubscription
 from app.services import webhook_delivery
+from tests.conftest import RunWorker
 from tests.factories import PUBLIC_IP, user_payload
 
 PRIVATE_URLS = [
@@ -57,11 +58,6 @@ LOCALHOST_URLS = [
 def allow_local(monkeypatch: pytest.MonkeyPatch) -> None:
     """ALLOW_LOCAL_WEBHOOKS=true, as on a developer's machine."""
     monkeypatch.setattr(config, "ALLOW_LOCAL_WEBHOOKS", True)
-
-
-@pytest.fixture
-def no_retry_waits(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(webhook_delivery, "RETRY_DELAYS_SECONDS", (0, 0, 0))
 
 
 def register(admin_client: TestClient, url: str) -> Any:
@@ -192,7 +188,7 @@ def deliveries(admin_client: TestClient, webhook_id: int) -> list[dict[str, Any]
 
 
 def test_dns_rebinding_is_blocked_at_delivery(
-    admin_client: TestClient, fake_dns: dict[str, list[str]], no_retry_waits: None
+    admin_client: TestClient, fake_dns: dict[str, list[str]], run_worker: RunWorker
 ) -> None:
     # Public when the webhook is registered...
     fake_dns["rebind.test"] = [PUBLIC_IP]
@@ -202,6 +198,7 @@ def test_dns_rebinding_is_blocked_at_delivery(
 
     # This uses the REAL HTTP client: only the guard stands between it and 127.0.0.1.
     assert admin_client.post("/users", json=user_payload()).status_code == 201
+    run_worker()
 
     [attempt] = deliveries(admin_client, hook["id"])  # one attempt: a block is not retried
     assert attempt["success"] is False
@@ -210,7 +207,7 @@ def test_dns_rebinding_is_blocked_at_delivery(
 
 
 def test_webhook_saved_before_this_check_is_blocked_at_delivery(
-    admin_client: TestClient, db_session: Session, no_retry_waits: None
+    admin_client: TestClient, db_session: Session, run_worker: RunWorker
 ) -> None:
     # A row from before the SSRF checks existed (e.g. already in users.db).
     old = WebhookSubscription(url="http://192.168.1.10/hook", events=["user.created"], secret="whsec_old")
@@ -218,19 +215,21 @@ def test_webhook_saved_before_this_check_is_blocked_at_delivery(
     db_session.commit()
 
     admin_client.post("/users", json=user_payload())
+    run_worker()
 
     [attempt] = deliveries(admin_client, old.id)
     assert attempt["error"] == "Blocked: 192.168.1.10 is a private address"
 
 
 def test_localhost_webhook_is_blocked_at_delivery_once_the_flag_is_off(
-    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch, no_retry_waits: None
+    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch, run_worker: RunWorker
 ) -> None:
     monkeypatch.setattr(config, "ALLOW_LOCAL_WEBHOOKS", True)
     hook = register(admin_client, "http://localhost:9000/webhooks").json()
     monkeypatch.setattr(config, "ALLOW_LOCAL_WEBHOOKS", False)  # e.g. deployed with the default
 
     admin_client.post("/users", json=user_payload())
+    run_worker()
 
     [attempt] = deliveries(admin_client, hook["id"])
     assert attempt["error"].startswith("Blocked: localhost is not allowed")
@@ -335,3 +334,24 @@ def test_flag_allows_loopback_only() -> None:
     for address in ["10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "fe80::1"]:
         with pytest.raises(url_safety.UnsafeDestination):
             url_safety.check_ip(ipaddress.ip_address(address), allow_local=True)
+
+
+# --- 0.0.0.0 and 100.64.0.0/10: blocked by name, not by accident ----------------------
+
+
+@pytest.mark.parametrize("allow_local", [False, True])
+@pytest.mark.parametrize("address", ["0.0.0.0", "::", "::ffff:0.0.0.0"])
+def test_unspecified_address_is_blocked_even_with_the_flag(address: str, allow_local: bool) -> None:
+    # Connecting to 0.0.0.0 reaches this machine, so it is loopback in disguise.
+    # ALLOW_LOCAL_WEBHOOKS allows localhost/127.x/::1 only, never this.
+    with pytest.raises(url_safety.UnsafeDestination, match="unspecified"):
+        url_safety.check_ip(ipaddress.ip_address(address), allow_local=allow_local)
+
+
+@pytest.mark.parametrize("address", ["100.64.0.0", "100.100.100.100", "100.127.255.255"])
+def test_carrier_grade_nat_range_is_blocked_edge_to_edge(address: str) -> None:
+    with pytest.raises(url_safety.UnsafeDestination, match="carrier-grade NAT"):
+        url_safety.check_ip(ipaddress.ip_address(address), allow_local=True)
+    # Just outside 100.64.0.0/10 is the normal internet.
+    for outside in ["100.63.255.255", "100.128.0.0"]:
+        url_safety.check_ip(ipaddress.ip_address(outside), allow_local=False)
